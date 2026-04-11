@@ -13,14 +13,17 @@ pub struct RenderContext {
 impl RenderContext {
     pub async fn new(window: std::sync::Arc<winit::window::Window>) -> RenderContext {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        println!("instance {:?}", instance);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptionsBase::default())
             .await
             .unwrap();
+        println!("adapter {:?}", adapter);
         let (device, queue) = adapter
             .request_device(&wgpu::wgt::DeviceDescriptor::default())
             .await
             .unwrap();
+        println!("device {:?}", device);
         let surface = instance.create_surface(window.clone()).unwrap();
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps.formats[0];

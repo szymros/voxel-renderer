@@ -1,4 +1,7 @@
-use crate::{camera::Camera, renderer::binding, voxel::chunk::RENDER_DISTANCE};
+use crate::{
+    camera::Camera, renderer::binding, state::WORLD_BUFFER_ORIGIN, voxel::chunk::RENDER_DISTANCE,
+};
+use glam::{Vec3, Vec3Swizzles};
 use std::any::type_name;
 use std::collections::HashMap;
 use wgpu::{BindGroupEntry, BindGroupLayout, util::DeviceExt, wgc::device};
@@ -51,8 +54,13 @@ impl BindManager {
         binding_types: &[BindingType],
         bind_group_layout: BindGroupLayout,
     ) {
-        let binding =
-            Binding::new_multi_entry(device, resources, &bind_group_layout, &binding_types);
+        let binding = Binding::new_multi_entry(
+            device,
+            resources,
+            &bind_group_layout,
+            &binding_types,
+            type_name::<T>(),
+        );
         self.bindings.insert(type_name::<T>(), binding);
     }
 }
@@ -74,7 +82,7 @@ impl BindLayoutManager {
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(80),
+                        min_binding_size: None,
                     },
                     count: None,
                 }],
@@ -108,26 +116,6 @@ impl BindLayoutManager {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
                     visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Storage { read_only: true },
@@ -200,6 +188,7 @@ impl Binding {
         resources: Vec<&[u8]>,
         bind_group_layout: &wgpu::BindGroupLayout,
         binding_types: &[BindingType],
+        bind_name: &str,
     ) -> Binding {
         let mut buffers: Vec<wgpu::Buffer> = Vec::new();
         for (binding_idx, resource) in resources.iter().enumerate() {
@@ -208,7 +197,7 @@ impl Binding {
                 BindingType::Storage => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             };
             let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
+                label: Some(&binding_idx.to_string()),
                 contents: resource,
                 usage: binding_usages,
             });
@@ -216,7 +205,7 @@ impl Binding {
         }
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
+            label: Some(bind_name),
             layout: bind_group_layout,
             entries: &buffers
                 .iter()
@@ -244,7 +233,8 @@ pub struct Globals {
     pub camera_rigth: [f32; 4],
     pub resolution: f32,
     pub chunk_render_distance: f32,
-    _padding: [f32; 2],
+    pub world_buffer_origin: [f32; 4],
+    _padding: [u32; 2],
 }
 
 impl Globals {
@@ -256,6 +246,9 @@ impl Globals {
     }
 
     pub fn new(camera: &Camera, screen_width: u32, screen_height: u32) -> Globals {
+        // let world_buffer_origin = (Vec3::ZERO - (RENDER_DISTANCE) as f32 ).extend(0.0).to_array();
+        let world_buffer_origin = WORLD_BUFFER_ORIGIN.as_vec3().extend(0.0).to_array();
+        //(camera.origin.extend(0.0) - (RENDER_DISTANCE * 4) as f32).to_array();
         return Globals {
             camera_origin: camera.origin.extend(0.0).to_array(),
             camera_front: camera.forward.extend(0.0).to_array(),
@@ -263,7 +256,8 @@ impl Globals {
             camera_rigth: camera.right.extend(0.0).to_array(),
             resolution: screen_width as f32 / screen_height as f32,
             chunk_render_distance: RENDER_DISTANCE as f32,
-            _padding: [0.0; 2],
+            world_buffer_origin,
+            _padding: [0; 2],
         };
     }
 }

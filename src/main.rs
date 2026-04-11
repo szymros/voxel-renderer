@@ -3,6 +3,7 @@ mod hashmap;
 mod renderer;
 mod state;
 mod voxel;
+mod model;
 use glam::Vec2;
 use std::{sync::Arc, time::Instant};
 use winit::{
@@ -85,6 +86,7 @@ impl ApplicationHandler for App {
                 winit::keyboard::Key::Character("w") => {
                     state.camera.move_camera(Dir::Forward, delta_time as f32);
                     state.globals.update_camera(&state.camera);
+                    
                     state
                         .render_context
                         .bind_manager

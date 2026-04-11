@@ -5,11 +5,12 @@ use wgpu::{
 };
 
 use crate::{
+    model::PalleteEntry,
     renderer::{
         binding::{BindManager, Globals},
         renderer_context::RenderContext,
     },
-    voxel::{brick::Brick, chunk::ChunkRaw},
+    voxel::brick::Brick,
 };
 
 pub struct MainPipeline {
@@ -24,7 +25,7 @@ impl MainPipeline {
                 label: Some("MainPipelineShader"),
                 // change this to load from param
                 source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!(
-                    "shader2.wgsl"
+                    "shader.wgsl"
                 ))),
             });
         let pipeline_layout =
@@ -58,7 +59,8 @@ impl MainPipeline {
     fn required_binds() -> Vec<&'static str> {
         return vec![
             type_name::<Globals>(),
-            type_name::<(Brick, u32, ChunkRaw, u64)>(),
+            type_name::<(u32, Brick)>(),
+            type_name::<PalleteEntry>(),
         ];
     }
     fn pipeline_layout(device: &wgpu::Device, bind_manager: &BindManager) -> PipelineLayout {
@@ -80,6 +82,12 @@ impl MainPipeline {
     }
 
     pub fn draw(&self, render_pass: &mut RenderPass, bind_manager: &BindManager) {
+        // sky color
+        // r: 0.1,
+        // g: 0.2,
+        // b: 0.3,
+        // a: 1.0,
+        //
         render_pass.set_pipeline(&self.pipeline);
         for (bind_index, bind_name) in MainPipeline::required_binds().iter().enumerate() {
             let bind = bind_manager.bindings.get(bind_name).unwrap();
