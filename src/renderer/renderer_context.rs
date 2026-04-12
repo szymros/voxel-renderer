@@ -19,6 +19,8 @@ impl RenderContext {
             .await
             .unwrap();
         println!("adapter {:?}", adapter);
+        let info = adapter.get_info();
+        println!("info {:?}", info);
         let (device, queue) = adapter
             .request_device(&wgpu::wgt::DeviceDescriptor::default())
             .await

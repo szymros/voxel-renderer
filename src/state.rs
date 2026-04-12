@@ -1,8 +1,11 @@
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use dot_vox::{self, Voxel};
+use egui::{ClippedPrimitive, epaint::ClippedShape};
+use egui_wgpu::{RendererOptions, ScreenDescriptor};
 use glam::{IVec3, UVec3, Vec2, Vec3, Vec4};
-use winit::window::Window;
+use wgpu::{CommandEncoder, RenderPass, TextureView, naga::proc::HashableLiteral};
+use winit::window::{Theme, Window};
 
 use crate::{
     camera::Camera,
@@ -34,12 +37,32 @@ pub struct State {
     pub last_updated: Instant,
     pub cursor_pos: Vec2,
     pub chunk_pos: IVec3,
+    pub egui_state: egui_winit::State,
+    pub egui_renderer: egui_wgpu::Renderer,
+    pub last_render: Instant,
+    pub gui: Gui,
 }
 
 impl State {
     pub async fn new(window: Arc<Window>) -> State {
+        let egui_context = egui::Context::default();
+        let viewport_id = egui_context.viewport_id();
+        let egui_state = egui_winit::State::new(
+            egui_context,
+            viewport_id,
+            &window,
+            Some(window.scale_factor() as _),
+            Some(Theme::Dark),
+            None,
+        );
         let (model, pallete) = load_dot_vox_model("teapot.vox", 16);
         let mut render_context = RenderContext::new(window.clone()).await;
+        let mut gui = Gui::new(window.clone(), &render_context);
+        let egui_renderer = egui_wgpu::Renderer::new(
+            &render_context.device,
+            render_context.surface_format,
+            RendererOptions::default(),
+        );
         let mut camera = Camera::new(Vec3::new(1.0, 1.0, 0.0));
         let screen_size = window.inner_size();
         let globals = Globals::new(&camera, screen_size.width, screen_size.height);
@@ -115,10 +138,16 @@ impl State {
             last_updated: Instant::now(),
             cursor_pos: Vec2::ZERO,
             chunk_pos,
+            egui_state,
+            egui_renderer,
+            last_render: Instant::now(),
+            gui,
         };
     }
 
-    pub fn render(&self) {
+    pub fn render(&mut self) {
+        let delta_time = self.last_render.elapsed().as_secs_f32();
+        self.last_render = Instant::now();
         let surface_texture = self.render_context.surface.get_current_texture().unwrap();
         let texture_view = surface_texture
             .texture
@@ -130,32 +159,130 @@ impl State {
             .render_context
             .device
             .create_command_encoder(&Default::default());
-        let mut renderpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: None,
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &texture_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.1,
-                        g: 0.2,
-                        b: 0.3,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-        });
-        self.main_pipeline
-            .draw(&mut renderpass, &self.render_context.bind_manager);
-
-        drop(renderpass);
+        {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &texture_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.1,
+                            g: 0.2,
+                            b: 0.3,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.main_pipeline
+                .draw(&mut render_pass, &self.render_context.bind_manager);
+        }
+        self.gui.render(
+            self.window.clone(),
+            &self.render_context,
+            &mut encoder,
+            &texture_view,
+            delta_time,
+        );
         self.render_context.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         surface_texture.present();
+    }
+}
+
+pub struct Gui {
+    pub egui_state: egui_winit::State,
+    pub egui_renderer: egui_wgpu::Renderer,
+}
+
+impl Gui {
+    pub fn new(window: Arc<Window>, render_context: &RenderContext) -> Gui {
+        let egui_context = egui::Context::default();
+        let viewport_id = egui_context.viewport_id();
+        let egui_state = egui_winit::State::new(
+            egui_context,
+            viewport_id,
+            &window,
+            Some(window.scale_factor() as _),
+            Some(Theme::Dark),
+            None,
+        );
+        let egui_renderer = egui_wgpu::Renderer::new(
+            &render_context.device,
+            render_context.surface_format,
+            RendererOptions::default(),
+        );
+        return Gui {
+            egui_state,
+            egui_renderer,
+        };
+    }
+
+    pub fn render(
+        &mut self,
+        window: Arc<Window>,
+        render_context: &RenderContext,
+        encoder: &mut CommandEncoder,
+        window_surface_view: &TextureView,
+        dt: f32,
+    ) -> (Vec<ClippedPrimitive>, ScreenDescriptor) {
+        let raw_input = self.egui_state.take_egui_input(&window);
+        let win_size = window.inner_size();
+        self.egui_state.egui_ctx().begin_pass(raw_input);
+        egui::Window::new("FPS").show(self.egui_state.egui_ctx(), |ui| {
+            ui.label(format!("FPS {:4}", 1.0 / dt));
+        });
+        let full_output = self.egui_state.egui_ctx().end_pass();
+        let paint_jobs = self
+            .egui_state
+            .egui_ctx()
+            .tessellate(full_output.shapes, full_output.pixels_per_point);
+        let screen_descriptor = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [win_size.width, win_size.height],
+            pixels_per_point: window.scale_factor() as f32,
+        };
+        for (id, delta) in &full_output.textures_delta.set {
+            self.egui_renderer.update_texture(
+                &render_context.device,
+                &render_context.queue,
+                *id,
+                delta,
+            );
+        }
+        self.egui_renderer.update_buffers(
+            &render_context.device,
+            &render_context.queue,
+            encoder,
+            &paint_jobs,
+            &screen_descriptor,
+        );
+        let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: window_surface_view,
+                resolve_target: None,
+                ops: egui_wgpu::wgpu::Operations {
+                    load: egui_wgpu::wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            label: Some("egui main render pass"),
+            occlusion_query_set: None,
+        });
+
+        self.egui_renderer.render(
+            &mut render_pass.forget_lifetime(),
+            &paint_jobs,
+            &screen_descriptor,
+        );
+        return (paint_jobs, screen_descriptor);
     }
 }
