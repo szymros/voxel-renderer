@@ -6,7 +6,7 @@ pub fn sphere(pos: IVec3, radius: u32, scale: u32) -> Vec<u32> {
     for i in 0..4096 {
         let voxel_pos = IVec3::new(i % 16, (i / 16) % 16, (i / 256) % 16);
         if sd(voxel_pos) <= 0.5 {
-            voxels.push(1);
+            voxels.push(4);
         } else {
             voxels.push(0);
         }
