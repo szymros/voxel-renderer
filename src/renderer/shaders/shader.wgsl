@@ -3,25 +3,28 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,
 };
 
-struct Globals {
+struct Camera {
     origin: vec4<f32>,
-    front: vec4<f32>,
+    forward: vec4<f32>,
     up: vec4<f32>,
     right: vec4<f32>,
-    aspect_ratio: f32,
-    chunk_render_distance: f32,
-    world_buffer_origin_offset: vec4<f32>,
 }
 
 @group(0)
 @binding(0)
-var<uniform> globals: Globals;
+var<uniform> camera: Camera;
 
-struct Lights {
-    dir: vec4<f32>}
+struct Globals {
+    light_dir: vec4<f32>,
+    world_buffer_origin_offset: vec4<f32>,
+    aspect_ratio: f32,
+    chunk_render_distance: f32,
+    padding: vec2<u32>,
+}
+
 @group(0)
 @binding(1)
-var<uniform> lights: Lights;
+var<uniform> globals: Globals;
 
 struct Brick {
     occupancy_mask: array<u32,2>,
@@ -45,8 +48,8 @@ struct PalleteEntry {
     color: array<u32,3>,
     tex_coords: array<u32,2>};
 
-@group(2)
-@binding(0)
+@group(1)
+@binding(3)
 var<storage,read> pallete: array<PalleteEntry>;
 
 fn step_mask(side_dist: vec3<f32>) -> vec3<bool> {
@@ -182,81 +185,54 @@ fn trace_brick_new_dda(initial_origin: vec3<f32>, dir: vec3<f32>, initial_brick:
     let origin = clamp(initial_origin * 4.0, vec3<f32>(0.0001), vec3<f32>(3.9999));
     var map_pos = vec3<f32>(floor(origin));
     var hit_record: HitRecord;
-    var chunk = initial_brick;
+    var brick = initial_brick;
     var mask = vec3<f32>(0.0);
-    let inv_dir = 1.0 / dir;
-    let delta_dist = abs(inv_dir);
-    let step = sign(dir);
-    var side_dist = (step * (map_pos - origin) + (step * 0.5) + 0.5) * delta_dist;
+    var dda = init_dda(origin, floor(origin), dir);
+    let step_dir = sign(dir);
     var t = 0.0;
 
     for (var i: i32 = 0; i < 64; i++) {
         if any(map_pos > vec3<f32>(3.9999)) || any(map_pos < vec3<f32>(0.0)) {
             break;
         }
-        let chunk_idx = u32(map_pos.x + map_pos.y * 4.0 + map_pos.z * 16.0);
-        if get_occupancy_from_mask(chunk_idx, chunk.occupancy_mask) {
-            // hit in chunk descend to brick
-            let brick_offset = get_child_buffer_offset(chunk_idx, chunk.occupancy_mask);
-            let brick = bricks[brick_buffer_offset + chunk.child_offset + brick_offset];
-            var brick_intersect = calc_intersect(map_pos, origin, dir, step) * 4.0;
-            let t_min = ((map_pos - origin) + 0.5 - step * 0.5) * inv_dir;
+        let brick_idx = u32(map_pos.x + map_pos.y * 4.0 + map_pos.z * 16.0);
+        if get_occupancy_from_mask(brick_idx, brick.occupancy_mask) {
+            let voxel_brick_offset = get_child_buffer_offset(brick_idx, brick.occupancy_mask);
+            let voxel_brick = bricks[brick_buffer_offset + brick.child_offset + voxel_brick_offset];
+            var intersect = calc_intersect(map_pos, origin, dir, step_dir) * 4.0;
+            let t_min = ((map_pos - origin) + 0.5 - step_dir * 0.5) * (1.0 / dir);
             t = max(t_min.x, max(t_min.y, t_min.z));
             if all(map_pos == floor(origin)) {
-                brick_intersect = (origin - map_pos) * 4.0;
+                intersect = (origin - map_pos) * 4.0;
             }
-            var brick_map_pos = vec3<f32>(floor(brick_intersect));
-            var brick_side_dist = (step * (brick_map_pos - brick_intersect) + (step * 0.5) + 0.5) * delta_dist;
+            var voxel_map_pos = vec3<f32>(floor(intersect));
+            var dda_voxel = init_dda(intersect, voxel_map_pos, dir);
             for (var j: i32 = 0; j < 16; j++) {
-                if any(brick_map_pos < vec3<f32>(0.0)) || any(brick_map_pos > vec3<f32>(3.9999)) {
+                if any(voxel_map_pos < vec3<f32>(0.0)) || any(voxel_map_pos > vec3<f32>(3.9999)) {
                     break;
                 }
-                let brick_idx = u32(brick_map_pos.x + brick_map_pos.y * 4 + brick_map_pos.z * 16);
-                if get_occupancy_from_mask(brick_idx, brick.occupancy_mask) {
-                    // hit in brick descend to voxel
-                    let voxel_brick_offset = get_child_buffer_offset(brick_idx, brick.occupancy_mask);
-                    let voxel_brick = bricks[brick_buffer_offset + brick.child_offset + voxel_brick_offset];
-                    var voxel_intersect = calc_intersect(brick_map_pos, brick_intersect, dir, step) * 4.0;
-                    let t_min = ((brick_map_pos - brick_intersect) + 0.5 - step * 0.5) * inv_dir;
-                    t = max(t_min.x, max(t_min.y, t_min.z));
-                    if all(brick_map_pos == floor(brick_intersect)) {
-                        voxel_intersect = (brick_intersect - brick_map_pos) * 4.0;
-                    }
-                    var voxel_map_pos = vec3<f32>(floor(voxel_intersect));
-                    var voxel_side_dist = (step * (voxel_map_pos - voxel_intersect) + (step * 0.5) + 0.5) * delta_dist;
-                    for (var j: i32 = 0; j < 16; j++) {
-                        if any(voxel_map_pos < vec3<f32>(0.0)) || any(voxel_map_pos > vec3<f32>(3.9999)) {
-                            break;
-                        }
-                        let voxel_idx = u32(voxel_map_pos.x + voxel_map_pos.y * 4 + voxel_map_pos.z * 16);
-                        if get_occupancy_from_mask(voxel_idx, voxel_brick.occupancy_mask) {
-                            let t_min = ((voxel_map_pos - voxel_intersect) + 0.5 - step * 0.5) * (1.0 / dir);
-                            t += (max(t_min.x, max(t_min.y, t_min.z))) / 4.0;
-                            let idx_in_buffer = get_child_buffer_offset(voxel_idx, voxel_brick.occupancy_mask);
-                            let voxel = voxels[voxel_buffer_offset + voxel_brick.child_offset + idx_in_buffer];
-                            hit_record.color = vec3<f32>(1.0, 1.0, 1.0);
-                            hit_record.hit = true;
-                            hit_record.normal = -step * mask;
-                            hit_record.pallete_index = voxel[0];
-                            hit_record.pos += (voxel_map_pos / 16.0 + map_pos / 4.0);
-                            hit_record.t = max(t, 0.0);
-                            return hit_record;
-                        }
-                        mask = vec3<f32>(step_mask(voxel_side_dist));
-                        voxel_side_dist += mask * delta_dist;
-                        voxel_map_pos += mask * step;
-                    }
+                let voxel_idx = u32(voxel_map_pos.x + voxel_map_pos.y * 4 + voxel_map_pos.z * 16);
+                if get_occupancy_from_mask(voxel_idx, voxel_brick.occupancy_mask) {
+                    let t_min = ((voxel_map_pos - intersect) + 0.5 - step_dir * 0.5) * (1.0 / dir);
+                    t += (max(t_min.x, max(t_min.y, t_min.z))) / 4.0;
+                    let idx_in_buffer = get_child_buffer_offset(voxel_idx, voxel_brick.occupancy_mask);
+                    let voxel = voxels[voxel_buffer_offset + voxel_brick.child_offset + idx_in_buffer];
+                    hit_record.color = vec3<f32>(1.0, 1.0, 1.0);
+                    hit_record.hit = true;
+                    hit_record.normal = -step_dir * mask;
+                    hit_record.pallete_index = voxel[0];
+                    hit_record.pos += (voxel_map_pos / 16.0 + map_pos / 4.0);
+                    hit_record.t = max(t, 0.0);
+                    return hit_record;
                 }
-                // step brick
-                mask = vec3<f32>(step_mask(brick_side_dist));
-                brick_side_dist += mask * delta_dist;
-                brick_map_pos += mask * step;
+                mask = vec3<f32>(step_mask(dda_voxel.side_dist));
+                dda_voxel.side_dist += mask * dda_voxel.delta_dist;
+                voxel_map_pos += mask * step_dir;
             }
         }
-        //step voxel
-        mask = vec3<f32>(step_mask(side_dist));
-        side_dist += mask * delta_dist;
-        map_pos += mask * step;
+        mask = vec3<f32>(step_mask(dda.side_dist));
+        dda.side_dist += mask * dda.delta_dist;
+        map_pos += mask * step_dir;
     }
     return hit_record;
 }
@@ -269,10 +245,10 @@ struct DDAState {
 
 fn trace_map(origin: vec3<f32>, dir: vec3<f32>) -> HitRecord {
     let map_size = globals.chunk_render_distance;
-    var pos = origin;
+    //   var pos = origin;
     var map_pos = floor(origin);
     var dda = init_dda(origin, map_pos, dir);
-    let inv_dir = 1.0 / dir;
+    //    let inv_dir = 1.0 / dir;
     var mask = vec3<bool>(false);
     var hit_record: HitRecord;
     let step_dir = sign(dir);
@@ -281,11 +257,12 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>) -> HitRecord {
         if any(map_pos >= vec3<f32>(map_size)) || any(map_pos < vec3<f32>(0.0)) {
             break;
         }
-        let chunk_pos = map_pos / 4.0;
+        //let brick_pos = map_pos - globals.world_buffer_origin_offset.xyz;
+        let brick_pos = map_pos;
         let brick_idx = u32(
-            chunk_pos.x +
-                        chunk_pos.y * map_size +
-                        chunk_pos.z * map_size * map_size
+            brick_pos.x +
+                        brick_pos.y * map_size +
+                        brick_pos.z * map_size * map_size
         );
         let brick_buffer_offset = map[brick_idx][0];
         let voxel_buffer_offset = map[brick_idx][1];
@@ -307,12 +284,12 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>) -> HitRecord {
                 return hit_record;
             }
         }
-        //mask = step_mask(dda.side_dist);
-        //dda.side_dist += vec3<f32>(mask) * dda.delta_dist;
-        //map_pos += vec3<f32>(mask) * step_dir;
-        let tmax = intersect_exit(origin, map_pos, dir, inv_dir, vec3<f32>(4.0));
-        pos = origin + dir * tmax;
-        map_pos = floor(pos);
+        mask = step_mask(dda.side_dist);
+        dda.side_dist += vec3<f32>(mask) * dda.delta_dist;
+        map_pos += vec3<f32>(mask) * step_dir;
+        //let tmax = intersect_exit(origin, map_pos, dir, inv_dir, vec3<f32>(1.0));
+        //pos = origin + dir * tmax;
+        //map_pos = floor(pos);
     }
     return hit_record;
 }
@@ -338,14 +315,15 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VertexOutput {
 fn fs_main(v_in: VertexOutput) -> @location(0) vec4<f32> {
     var screen_pos = (v_in.uv * 2.0 - 1.0);
     screen_pos.x *= globals.aspect_ratio;
-    let dir = normalize(globals.front + globals.up * screen_pos.y + globals.right * screen_pos.x);
-    let ray_origin = globals.origin.xyz - globals.world_buffer_origin_offset.xyz;
+    let dir = normalize(camera.forward + camera.up * screen_pos.y + camera.right * screen_pos.x);
+    let ray_origin = (camera.origin - globals.world_buffer_origin_offset).xyz;
+    //let ray_origin = globals.origin.xyz;
     var hit = trace_map(ray_origin, dir.xyz);
     let pallete_entry = pallete[hit.pallete_index];
     hit.color = vec3<f32>(f32(pallete_entry.color[0]), f32(pallete_entry.color[1]), f32(pallete_entry.color[2])) / 255.0;
-    let to_light = normalize(-lights.dir.xyz);
+    let to_light = normalize(-globals.light_dir.xyz);
     let diffuse = max(dot(hit.normal, to_light), 0.0) * 0.5;
-    let light_dir = normalize(-lights.dir.xyz);
+    let light_dir = normalize(-globals.light_dir.xyz);
     let hit_point = (ray_origin + dir.xyz * hit.t) + light_dir * 0.001;
     var shadow_trace = trace_map(hit_point, light_dir);
     var ambient = hit.color * 0.2;

@@ -3,20 +3,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use glam::{IVec3, Vec2, Vec3, Vec4};
-use winit::window::Window;
+use glam::{IVec3, Vec3};
+use winit::{event::MouseButton, window::Window};
 
 use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
+    model::PalleteEntry,
     renderer::{
-        binding::{BindLayouts, Binding, BindingType, Bindings, Globals, Lights},
-        pipelines::{MainPipeline, PipelineSt},
+        binding::{Binding, Globals, STORAGE_BUFFER_USAGES},
+        pipelines::Pipeline,
         renderer_context::RenderContext,
+        shaders::MAIN_SHADER,
+        store,
     },
     scene::create_scene,
-    voxel::chunk::{RENDER_DISTANCE, WorldMap},
+    voxel::world::{RENDER_DISTANCE, WorldMap},
 };
 
 pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
@@ -29,86 +32,109 @@ const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
 pub struct State {
     pub window: Arc<Window>,
-    pub render_context: RenderContext,
-    pub globals: Globals,
-    pub camera: Camera,
-    pub main_pipeline: MainPipeline,
-    pub last_updated: Instant,
-    pub lights: Lights,
-    pub gui: Gui,
-    pub bindings: Bindings,
-    pub bind_layouts: BindLayouts,
+    render_context: RenderContext,
+    globals: Globals,
+    camera: Camera,
+    last_updated: Instant,
+    gui: Gui,
     time_accum: Duration,
     pub input_state: InputState,
-    pub camera_controller: CameraController,
-    // pub pipeline: PipelineSt,
+    camera_controller: CameraController,
+    pipeline: Pipeline,
 }
 
 impl State {
     pub async fn new(window: Arc<Window>) -> State {
         let input_state = InputState::new();
-        let render_context = RenderContext::new(window.clone()).await;
+        let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
-        let camera = Camera::new(Vec3::new(1.5, -3.0, -1.0));
+        let camera = Camera::new(
+            Vec3::new(1.5, -3.0, -1.0),
+            &render_context.device,
+            &mut render_context.gpu_resources,
+        );
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
-        let globals = Globals::new(&camera, screen_size.width, screen_size.height);
-        let lights = Lights::new(Vec3::new(-1.0, -1.0, -1.0));
-        let mut world_map = WorldMap::new();
+        let globals = Globals::new(
+            screen_size.width,
+            screen_size.height,
+            Vec3::new(-1.0, -1.0, -1.0),
+            &render_context.device,
+            &mut render_context.gpu_resources,
+            &render_context.queue,
+        );
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "globals",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: camera.buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Uniform,
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: globals.buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Uniform,
+                },
+            ],
+        );
+        let mut world_map =
+            WorldMap::new(&render_context.device, &mut render_context.gpu_resources);
         let pallete = create_scene(&mut world_map, camera.origin, camera.forward);
-        let bind_layouts = BindLayouts::new(&render_context.device);
-        let (chunk_buffer, brick_buffer, voxel_buffer) =
-            world_map.build_buffers(WORLD_BUFFER_ORIGIN);
-
-        let storage_buffers = Binding::new_multi_entry_buffer_bind_init(
+        let pallete_buffer_handle = render_context.gpu_resources.create_buffer(
             &render_context.device,
+            std::mem::size_of::<PalleteEntry>() as u64 * 500,
+            "pallete_buffer",
+            STORAGE_BUFFER_USAGES,
+        );
+        let pallete_buffer = render_context
+            .gpu_resources
+            .buffers
+            .get(&pallete_buffer_handle)
+            .expect("hanging buffer handle");
+        render_context
+            .queue
+            .write_buffer(pallete_buffer, 0, bytemuck::cast_slice(&pallete));
+        world_map.build_buffer_pool_alloc(
+            WORLD_BUFFER_ORIGIN, 
+            &render_context.queue,
+            &render_context.gpu_resources,
+        );
+
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "storage",
             vec![
-                bytemuck::cast_slice(&chunk_buffer),
-                bytemuck::cast_slice(&brick_buffer),
-                bytemuck::cast_slice(&voxel_buffer),
+                Binding::Buffer {
+                    binding: 0,
+                    handle: world_map.map_buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: world_map.brick_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 2,
+                    handle: world_map.voxel_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: pallete_buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
             ],
-            &bind_layouts.storage_buffers,
-            &[
-                BindingType::Storage,
-                BindingType::Storage,
-                BindingType::Storage,
-            ],
-            &"1",
         );
 
-        let globals_bind = Binding::new_multi_entry_buffer_bind_init(
+        let pipeline = Pipeline::new(
             &render_context.device,
-            vec![
-                bytemuck::cast_slice(&[globals]),
-                bytemuck::cast_slice(&[lights]),
-            ],
-            &bind_layouts.base_uniform_layout,
-            &[BindingType::Uniform, BindingType::Uniform],
-            &"bind",
-        );
-        let pallete_bind = Binding::new_buffer_bind_init(
-            &render_context.device,
-            bytemuck::cast_slice(&pallete),
-            &bind_layouts.base_storage_layout,
-            BindingType::Storage,
-        );
-        let bindings = Bindings {
-            storage_buffers,
-            globals: globals_bind,
-            pallete: pallete_bind,
-        };
-        let main_pipeline = MainPipeline::new(&render_context, "", &bindings);
-
-        println!("globals {:?}", globals.world_buffer_origin);
-        println!("camera origin {:?}", globals.camera_origin);
-        let world_buffer_origin = (Vec3::ZERO - (RENDER_DISTANCE) as f32)
-            .extend(0.0)
-            .to_array();
-        println!("world origin  {:?}", world_buffer_origin);
-        println!(
-            "camera - world buffer origin {:?}",
-            (Vec4::from_array(globals.camera_origin)).floor()
-                - Vec4::from_array(world_buffer_origin)
+            MAIN_SHADER,
+            vec!["globals".to_string(), "storage".to_string()],
+            &render_context.gpu_resources,
+            render_context.surface_format,
         );
 
         let state = State {
@@ -116,15 +142,12 @@ impl State {
             window,
             render_context,
             globals,
-            main_pipeline,
             last_updated: Instant::now(),
             gui,
-            lights,
-            bindings,
-            bind_layouts,
             time_accum: Duration::ZERO,
             input_state,
             camera_controller,
+            pipeline,
         };
         return state;
     }
@@ -135,20 +158,22 @@ impl State {
             &self.input_state,
             FRAME_TIME.as_secs_f32(),
         );
-        self.update_camera_uniform(self.camera);
+        self.camera.update_buffer(
+            self.camera.uniform,
+            &self.render_context.queue,
+            &self.render_context.gpu_resources,
+        );
+        if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
+            // raycast    
+        }
     }
 
     pub fn interpolate(&mut self, time_alpha: f32) {
         let interpolated_camera = self.camera_controller.interpolate(&self.camera, time_alpha);
-        self.update_camera_uniform(interpolated_camera);
-    }
-
-    pub fn update_camera_uniform(&mut self, camera: Camera) {
-        self.globals.update_camera(&camera);
-        self.bindings.globals.update_buffer_entry(
-            0,
-            bytemuck::cast_slice(&[self.globals]),
+        self.camera.update_buffer(
+            interpolated_camera.uniform,
             &self.render_context.queue,
+            &self.render_context.gpu_resources,
         );
     }
 
@@ -206,7 +231,8 @@ impl State {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            self.main_pipeline.draw(&mut render_pass, &self.bindings);
+            self.pipeline
+                .draw(&mut render_pass, &self.render_context.gpu_resources);
         }
         self.gui.render(
             self.window.clone(),

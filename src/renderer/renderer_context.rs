@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
-use crate::renderer::store::GpuResources;
+use crate::renderer::binding::GpuResources;
 
 pub struct RenderContext {
     pub window: Arc<Window>,

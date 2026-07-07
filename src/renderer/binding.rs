@@ -1,463 +1,320 @@
-use crate::{
-    camera::Camera, renderer::renderer_context::RenderContext, state::WORLD_BUFFER_ORIGIN,
-    voxel::chunk::RENDER_DISTANCE,
-};
+use std::any::type_name;
+use std::collections::{HashMap, HashSet};
+
+use crate::renderer::store::{Handle, Slab};
+use crate::{state::WORLD_BUFFER_ORIGIN, voxel::world::RENDER_DISTANCE};
 use glam::Vec3;
-use wgpu::{BindGroupLayout, util::DeviceExt, wgc::device};
-use wgpu::BindGroupEntry;
 
-pub struct Bindings {
-    pub storage_buffers: Binding,
-    pub globals: Binding,
-    pub pallete: Binding,
+pub const UNIFORM_BUFFER_USAGES: wgpu::BufferUsages =
+    wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
+pub const STORAGE_BUFFER_USAGES: wgpu::BufferUsages =
+    wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST);
+
+pub const MAX_STORAGE_BUFF_SIZE: u64 = 134217728;
+
+pub type BufferHandle = Handle<wgpu::Buffer>;
+pub type TextureHandle = Handle<wgpu::TextureView>;
+pub type SamplerHandle = Handle<wgpu::Sampler>;
+pub type LayoutHandle = Handle<wgpu::BindGroupLayout>;
+
+pub enum Binding {
+    Buffer {
+        binding: u32,
+        handle: BufferHandle,
+        buffer_type: wgpu::BufferBindingType,
+    },
+    Texture {
+        binding: u32,
+        handle: TextureHandle,
+    },
+    Sampler {
+        binding: u32,
+        handle: SamplerHandle,
+    },
 }
 
-pub struct BindLayouts {
-    pub base_uniform_layout: wgpu::BindGroupLayout,
-    pub base_storage_layout: wgpu::BindGroupLayout,
-    pub storage_buffers: wgpu::BindGroupLayout,
-}
-
-impl BindLayouts {
-    pub fn new(device: &wgpu::Device) -> BindLayouts {
-        let base_uniform_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Globals uniform layout"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let base_storage_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Base storage layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                }],
-            });
-        let storage_buffers = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("storage_buffers"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        return BindLayouts {
-            base_uniform_layout,
-            base_storage_layout,
-            storage_buffers,
-        };
-    }
-}
-
-pub struct Texture {
-    pub texture: wgpu::Texture,
-    pub texture_view: wgpu::TextureView,
-    pub sampler: wgpu::Sampler,
-}
-
-impl Texture {
-    pub fn new(render_context: &RenderContext, size: (u32, u32)) -> Texture {
-        let texture_size = wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        };
-        let texture = render_context
-            .device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: None,
-                size: texture_size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::all(),
-                view_formats: &[],
-            });
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = render_context
-            .device
-            .create_sampler(&wgpu::SamplerDescriptor {
-                label: None,
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::FilterMode::Nearest,
-                ..Default::default()
-            });
-        return Texture {
-            texture,
-            texture_view,
-            sampler,
-        };
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct Binding {
+pub struct StoredBindGroup {
+    pub layout_handle: LayoutHandle,
+    pub bindings: Vec<Binding>,
     pub bind_group: wgpu::BindGroup,
-    pub bind_group_layout: wgpu::BindGroupLayout,
-    pub buffers: Vec<wgpu::Buffer>,
-    pub texture_views: Vec<wgpu::TextureView>,
-    pub texture_samplers: Vec<wgpu::Sampler>,
 }
 
-pub enum BindingType {
-    Uniform,
-    Storage,
+pub struct GpuResources {
+    pub buffers: Slab<wgpu::Buffer>,
+    pub textures: Slab<wgpu::TextureView>,
+    pub samplers: Slab<wgpu::Sampler>,
+    pub layouts: Slab<wgpu::BindGroupLayout>,
+    pub bind_groups: HashMap<String, StoredBindGroup>,
 }
 
-impl Binding {
-    pub fn new_texture_binding(
-        device: &wgpu::Device,
-        texture: &wgpu::Texture,
-        bind_group_layout: wgpu::BindGroupLayout,
-    ) -> Binding {
-        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: None,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Nearest,
-            mipmap_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&texture_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-        return Binding {
-            bind_group,
-            bind_group_layout,
-            buffers: vec![],
-            texture_views: vec![texture_view],
-            texture_samplers: vec![sampler],
+impl GpuResources {
+    pub fn new() -> GpuResources {
+        return GpuResources {
+            buffers: Slab::new(),
+            textures: Slab::new(),
+            samplers: Slab::new(),
+            layouts: Slab::new(),
+            bind_groups: HashMap::new(),
         };
     }
 
-    pub fn new_multi_entry_texture_bind(
+    pub fn create_buffer(
+        &mut self,
         device: &wgpu::Device,
-        textures: Vec<wgpu::Texture>,
-        bind_group_layout: wgpu::BindGroupLayout,
-    ) -> Binding {
-        let mut texture_views: Vec<wgpu::TextureView> = Vec::new();
-        let mut texture_samplers: Vec<wgpu::Sampler> = Vec::new();
-        for texture in textures.iter() {
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-                label: None,
-                address_mode_u: wgpu::AddressMode::ClampToEdge,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                address_mode_w: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Nearest,
-                mipmap_filter: wgpu::FilterMode::Nearest,
-                ..Default::default()
-            });
-            texture_views.push(view);
-            texture_samplers.push(sampler)
-        }
-        let mut bind_group_entires: Vec<wgpu::BindGroupEntry> = Vec::new();
-        for i in 0..textures.len() {
-            bind_group_entires.push(BindGroupEntry {
-                binding: (i as u32) * 2,
-                resource: wgpu::BindingResource::TextureView(&texture_views[i]),
-            });
-            bind_group_entires.push(BindGroupEntry {
-                binding: (i as u32) * 2 + 1,
-                resource: wgpu::BindingResource::Sampler(&texture_samplers[i]),
-            });
-        }
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &bind_group_layout,
-            entries: &bind_group_entires,
-        });
-        return Binding {
-            bind_group,
-            bind_group_layout,
-            texture_views,
-            texture_samplers,
-            buffers: Vec::new(),
-        };
-    }
-
-    pub fn new_buffer_bind(
-        device: &wgpu::Device,
-        buffer_size: u64,
-        bind_group_layout: &wgpu::BindGroupLayout,
-        binding_type: BindingType,
+        size: u64,
         label: &str,
-    ) -> Binding {
-        let buffer_usages = match binding_type {
-            BindingType::Uniform => wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            BindingType::Storage => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        };
+        usage: wgpu::BufferUsages,
+    ) -> BufferHandle {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
-            size: buffer_size,
-            usage: buffer_usages,
+            size,
+            usage,
             mapped_at_creation: false,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-        return Binding {
-            bind_group,
-            buffers: vec![buffer],
-            bind_group_layout: bind_group_layout.clone(),
-            texture_views: vec![],
-            texture_samplers: vec![],
-        };
+        let handle = self.buffers.insert(buffer);
+        return handle;
     }
-    pub fn new_buffer_bind_init(
+
+    pub fn write_buffer(&self, queue: &wgpu::Queue, handle: &BufferHandle, data: &[u8]) {
+        let buffer = self.buffers.get(handle).expect("dangling buffer handle");
+        queue.write_buffer(buffer, 0, data);
+    }
+
+    pub fn create_texture() {
+        todo!();
+    }
+    pub fn create_bind_group_layout(
+        &mut self,
         device: &wgpu::Device,
-        resource: &[u8],
-        bind_group_layout: &wgpu::BindGroupLayout,
-        binding_type: BindingType,
-    ) -> Binding {
-        let binding_usages = match binding_type {
-            BindingType::Uniform => wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            BindingType::Storage => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        };
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: None,
-            contents: resource,
-            usage: binding_usages,
+        entries: &[Binding],
+        name: &str,
+    ) -> LayoutHandle {
+        let layout_entries: Vec<wgpu::BindGroupLayoutEntry> = entries
+            .iter()
+            .map(|entry| match entry {
+                Binding::Buffer {
+                    binding,
+                    buffer_type,
+                    ..
+                } => wgpu::BindGroupLayoutEntry {
+                    binding: *binding,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: *buffer_type,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                Binding::Texture { binding, handle } => todo!(),
+                Binding::Sampler { binding, handle } => todo!(),
+            })
+            .collect();
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(name),
+            entries: &layout_entries,
         });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            }],
-        });
-        return Binding {
-            bind_group,
-            buffers: vec![buffer],
-            bind_group_layout: bind_group_layout.clone(),
-            texture_views: vec![],
-            texture_samplers: vec![],
-        };
+        let handle = self.layouts.insert(bind_group_layout);
+        return handle;
     }
 
-    pub fn update(&mut self, resources: Vec<&[u8]>, queue: &wgpu::Queue) {
-        for (bind_idx, resource) in resources.iter().enumerate() {
-            queue.write_buffer(&self.buffers[bind_idx], 0, resource);
-        }
+    pub fn create_bind_group(&mut self, device: &wgpu::Device, name: &str, bindings: Vec<Binding>) {
+        let layout_handle = self.create_bind_group_layout(device, &bindings, name);
+        let stored_bind_group = self.build_bind_group(device, name, layout_handle, bindings);
+        self.bind_groups.insert(name.to_string(), stored_bind_group);
     }
 
-    pub fn update_buffer_entry(&mut self, bind_idx: usize, resource: &[u8], queue: &wgpu::Queue) {
-        queue.write_buffer(&self.buffers[bind_idx], 0, resource);
-    }
-
-    pub fn new_multi_entry_buffer_bind(
+    pub fn build_bind_group(
+        &mut self,
         device: &wgpu::Device,
-        buffer_sizes: Vec<u64>,
-        bind_group_layout: &wgpu::BindGroupLayout,
-        binding_types: &[BindingType],
-        bind_name: &str,
-    ) -> Binding {
-        let mut buffers: Vec<wgpu::Buffer> = Vec::new();
-        for (binding_idx, buffer_size) in buffer_sizes.iter().enumerate() {
-            let buffer_usages = match binding_types[binding_idx] {
-                BindingType::Uniform => wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                BindingType::Storage => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            };
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(&binding_idx.to_string()),
-                size: *buffer_size,
-                usage: buffer_usages,
-                mapped_at_creation: false,
-            });
-            buffers.push(buffer);
-        }
+        name: &str,
+        layout_handle: LayoutHandle,
+        bindings: Vec<Binding>,
+    ) -> StoredBindGroup {
+        let layout = self
+            .layouts
+            .get(&layout_handle)
+            .expect(&format!("hanging bind layout handle for {}", name));
+        let bind_group_entires: Vec<wgpu::BindGroupEntry> = bindings
+            .iter()
+            .map(|(entry)| -> wgpu::BindGroupEntry<'_> {
+                match entry {
+                    Binding::Buffer {
+                        binding, handle, ..
+                    } => {
+                        let buffer = self
+                            .buffers
+                            .get(handle)
+                            .expect(&format!("dangling buffer handle for {}", name));
+                        wgpu::BindGroupEntry {
+                            binding: *binding,
+                            resource: buffer.as_entire_binding(),
+                        }
+                    }
+                    Binding::Texture { binding, handle } => {
+                        let texture = self
+                            .textures
+                            .get(handle)
+                            .expect(&format!("dangling texture handle for {}", name));
+                        wgpu::BindGroupEntry {
+                            binding: *binding,
+                            resource: wgpu::BindingResource::TextureView(texture),
+                        }
+                    }
+                    Binding::Sampler { binding, handle } => {
+                        let sampler = self
+                            .samplers
+                            .get(handle)
+                            .expect(&format!("dangling texture handle for {}", name));
+                        wgpu::BindGroupEntry {
+                            binding: *binding,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        }
+                    }
+                }
+            })
+            .collect();
 
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(bind_name),
-            layout: bind_group_layout,
-            entries: &buffers
-                .iter()
-                .enumerate()
-                .map(|(bind_idx, buffer)| wgpu::BindGroupEntry {
-                    binding: bind_idx as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<BindGroupEntry>>(),
+            label: Some(name),
+            layout,
+            entries: &bind_group_entires,
         });
-        return Binding {
+        return StoredBindGroup {
+            layout_handle,
+            bindings,
             bind_group,
-            bind_group_layout: bind_group_layout.clone(),
-            buffers,
-            texture_views: vec![],
-            texture_samplers: vec![],
-        };
-    }
-    pub fn new_multi_entry_buffer_bind_init(
-        device: &wgpu::Device,
-        resources: Vec<&[u8]>,
-        bind_group_layout: &wgpu::BindGroupLayout,
-        binding_types: &[BindingType],
-        bind_name: &str,
-    ) -> Binding {
-        let mut buffers: Vec<wgpu::Buffer> = Vec::new();
-        for (binding_idx, resource) in resources.iter().enumerate() {
-            let binding_usages = match binding_types[binding_idx] {
-                BindingType::Uniform => wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                BindingType::Storage => wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            };
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(&binding_idx.to_string()),
-                contents: resource,
-                usage: binding_usages,
-            });
-            buffers.push(buffer);
-        }
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(bind_name),
-            layout: bind_group_layout,
-            entries: &buffers
-                .iter()
-                .enumerate()
-                .map(|(bind_idx, buffer)| wgpu::BindGroupEntry {
-                    binding: bind_idx as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<BindGroupEntry>>(),
-        });
-        return Binding {
-            bind_group,
-            bind_group_layout: bind_group_layout.clone(),
-            buffers,
-            texture_views: vec![],
-            texture_samplers: vec![],
         };
     }
 }
 
 #[repr(C, align(16))]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Globals {
-    pub camera_origin: [f32; 4],
-    pub camera_front: [f32; 4],
-    pub camera_up: [f32; 4],
-    pub camera_right: [f32; 4],
+pub struct GlobalsUniform {
+    pub light_dir: [f32; 4],
     pub world_buffer_origin: [f32; 4],
     pub aspect_ratio: f32,
     pub chunk_render_distance: f32,
-    pub padding: [u32;2],
+    pub padding: [u32; 2],
 }
 
-impl Globals {
-    pub fn update_camera(&mut self, camera: &Camera) {
-        self.camera_origin = camera.origin.extend(0.0).to_array();
-        self.camera_front = camera.forward.extend(0.0).to_array();
-        self.camera_up = camera.up.extend(0.0).to_array();
-        self.camera_right = camera.right.extend(0.0).to_array();
-    }
-
-    pub fn new(camera: &Camera, screen_width: u32, screen_height: u32) -> Globals {
+impl GlobalsUniform {
+    pub fn new(screen_width: u32, screen_height: u32, light_dir: Vec3) -> GlobalsUniform {
         // let world_buffer_origin = (Vec3::ZERO - (RENDER_DISTANCE) as f32 ).extend(0.0).to_array();
         let world_buffer_origin = WORLD_BUFFER_ORIGIN.as_vec3().extend(0.0).to_array();
         //(camera.origin.extend(0.0) - (RENDER_DISTANCE * 4) as f32).to_array();
-        return Globals {
-            camera_origin: camera.origin.extend(0.0).to_array(),
-            camera_front: camera.forward.extend(0.0).to_array(),
-            camera_up: camera.up.extend(0.0).to_array(),
-            camera_right: camera.right.extend(0.0).to_array(),
+        return GlobalsUniform {
             aspect_ratio: screen_width as f32 / screen_height as f32,
             chunk_render_distance: RENDER_DISTANCE as f32,
             world_buffer_origin,
             padding: [0, 0],
+            light_dir: light_dir.extend(0.0).to_array(),
+        };
+    }
+}
+pub struct Globals {
+    pub uniform: GlobalsUniform,
+    pub buffer_handle: BufferHandle,
+}
+
+impl Globals {
+    pub fn new(
+        screen_width: u32,
+        screen_height: u32,
+        light_dir: Vec3,
+        device: &wgpu::Device,
+        gpu_resources: &mut GpuResources,
+        queue: &wgpu::Queue,
+    ) -> Globals {
+        let buffer_handle = gpu_resources.create_buffer(
+            device,
+            std::mem::size_of::<GlobalsUniform>() as u64,
+            "globals",
+            UNIFORM_BUFFER_USAGES,
+        );
+        let uniform = GlobalsUniform::new(screen_width, screen_height, light_dir);
+        let buffer = gpu_resources
+            .buffers
+            .get(&buffer_handle)
+            .expect("hanging buffer handle");
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(&[uniform]));
+        return Globals {
+            uniform,
+            buffer_handle,
         };
     }
 }
 
-#[repr(C, align(16))]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct Lights {
-    pub dir: [f32; 4],
+pub struct PoolAllocBuffer<T> {
+    pub data: Vec<T>,
+    free_slots: HashMap<u32, Vec<u32>>,
+    current_cap: u32,
+    max_cap: u32,
+    staged: HashSet<u32>,
+    pub handle: BufferHandle,
 }
 
-impl Lights {
-    pub fn new(dir: Vec3) -> Lights {
-        return Lights {
-            dir: dir.extend(0.0).to_array(),
+impl<T: bytemuck::Pod + bytemuck::Zeroable + Clone + Copy + Default> PoolAllocBuffer<T> {
+    pub fn new(
+        device: &wgpu::Device,
+        gpu_resources: &mut GpuResources,
+        capacity: u32,
+    ) -> PoolAllocBuffer<T> {
+        let handle = gpu_resources.create_buffer(
+            device,
+            capacity as u64,
+            &format!("pool_allocated_buffer_{}", type_name::<T>()),
+            STORAGE_BUFFER_USAGES,
+        );
+        return PoolAllocBuffer {
+            data: Vec::new(),
+            free_slots: HashMap::new(),
+            staged: HashSet::new(),
+            handle,
+            current_cap: 0,
+            max_cap: capacity,
         };
+    }
+
+    pub fn alloc(&mut self, space: u32) -> u32 {
+        let rounded_space = space.next_power_of_two();
+        if let Some(idx) = self
+            .free_slots
+            .get_mut(&rounded_space)
+            .and_then(|v| v.pop())
+        {
+            self.staged.insert(idx);
+            return idx;
+        }
+        let idx = self.current_cap as u32;
+        self.current_cap += rounded_space + 1;
+        self.data.resize(self.current_cap as usize, T::default());
+        return idx;
+    }
+
+    pub fn alloc_and_write(&mut self, data: &[T]) -> u32 {
+        let idx = self.alloc(data.len() as u32);
+        self.data[idx as usize..idx as usize + data.len()].copy_from_slice(data);
+        return idx;
+    }
+
+    pub fn ensure_enough_cap() {
+        todo!();
+    }
+
+    pub fn free(&mut self, idx: u32, space: u32) {
+        let bucket = space.next_power_of_two();
+        self.free_slots
+            .entry(bucket)
+            .and_modify(|v| v.push(idx))
+            .or_insert(vec![idx]);
+    }
+
+    pub fn flush(&mut self, queue: &wgpu::Queue, gpu_resources: &GpuResources) {
+        if self.current_cap > self.max_cap {
+            // throw oom
+            return;
+        }
+        gpu_resources.write_buffer(queue, &self.handle, bytemuck::cast_slice(&self.data));
     }
 }

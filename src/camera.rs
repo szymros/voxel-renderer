@@ -1,16 +1,34 @@
-use std::time::Duration;
+use glam::{Quat, Vec3};
+use winit::keyboard::KeyCode;
 
-use glam::{IVec3, Quat, Vec2, Vec3, Vec4, Vec4Swizzles};
-use winit::keyboard::{
-    self, Key,
-    KeyCode::{self, KeyS},
+use crate::{
+    input::InputState,
+    renderer::binding::{BufferHandle, GpuResources, UNIFORM_BUFFER_USAGES},
 };
-
-use crate::{camera, input::InputState};
 
 const PITCH_LIMIT: f32 = 1.54;
 
-#[derive(Copy, Clone, Debug)]
+#[repr(C, align(16))]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CameraUniform {
+    pub origin: [f32; 4],
+    pub forward: [f32; 4],
+    pub up: [f32; 4],
+    pub right: [f32; 4],
+}
+
+impl CameraUniform {
+    pub fn new(origin: Vec3, forward: Vec3, up: Vec3, right: Vec3) -> CameraUniform {
+        return CameraUniform {
+            origin: origin.extend(0.0).to_array(),
+            forward: forward.extend(0.0).to_array(),
+            up: up.extend(0.0).to_array(),
+            right: right.extend(0.0).to_array(),
+        };
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Camera {
     pub origin: Vec3,
     pub forward: Vec3,
@@ -19,13 +37,23 @@ pub struct Camera {
     pub pitch: f32,
     pub yaw: f32,
     pub velocity: Vec3,
+    pub uniform: CameraUniform,
+    pub buffer_handle: BufferHandle,
 }
 
 impl Camera {
-    pub fn new(origin: Vec3) -> Camera {
+    pub fn new(origin: Vec3, device: &wgpu::Device, gpu_resources: &mut GpuResources) -> Camera {
         let forward = Vec3::Z;
         let right = Vec3::Y.cross(forward);
         let up = forward.cross(right);
+        let uniform = CameraUniform::new(origin, forward, up, right);
+        let buffer_handle = gpu_resources.create_buffer(
+            device,
+            std::mem::size_of::<CameraUniform>() as u64,
+            "camera_uniform_buffer",
+            UNIFORM_BUFFER_USAGES,
+        );
+
         return Camera {
             origin,
             forward,
@@ -34,10 +62,26 @@ impl Camera {
             velocity: Vec3::ZERO,
             pitch: 0.0,
             yaw: 0.0,
+            uniform,
+            buffer_handle,
         };
     }
 
-    pub fn recalculate_basis(&mut self) {
+    pub fn update_buffer(
+        &mut self,
+        uniform: CameraUniform,
+        queue: &wgpu::Queue,
+        gpu_resources: &GpuResources,
+    ) {
+        // self.uniform = CameraUniform::new(self.origin, self.forward, self.up, self.right);
+        let buffer = gpu_resources
+            .buffers
+            .get(&self.buffer_handle)
+            .expect("dangling handle for camera");
+        queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&[uniform]));
+    }
+
+    pub fn recalculate_uniform(&mut self) {
         let yaw_rot = Quat::from_axis_angle(Vec3::Y, self.yaw);
         let pitch_rot = Quat::from_axis_angle(Vec3::X, self.pitch);
         let total_rot = yaw_rot * pitch_rot;
@@ -45,6 +89,7 @@ impl Camera {
         self.forward = (total_rot * Vec3::Z).normalize();
         self.right = Vec3::Y.cross(self.forward).normalize();
         self.up = self.forward.cross(self.right);
+        self.uniform = CameraUniform::new(self.origin, self.forward, self.up, self.right);
     }
 }
 
@@ -118,6 +163,7 @@ impl CameraController {
         }
         camera.velocity = velocity;
         camera.origin += camera.velocity * delta_time;
+        camera.recalculate_uniform();
     }
 
     pub fn interpolate(&self, current_state: &Camera, time_alpha: f32) -> Camera {
@@ -128,7 +174,7 @@ impl CameraController {
             .lerp(current_state.velocity, time_alpha);
         interpolated.pitch = lerp(interpolated.pitch, current_state.pitch, time_alpha);
         interpolated.yaw = lerp(interpolated.yaw, current_state.yaw, time_alpha);
-        interpolated.recalculate_basis();
+        interpolated.recalculate_uniform();
         return interpolated;
     }
 }

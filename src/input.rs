@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use winit::keyboard::Key;
+use winit::event::MouseButton;
 use winit::keyboard::KeyCode;
 
 pub struct InputState {
@@ -7,6 +7,7 @@ pub struct InputState {
     pub pressed: HashSet<KeyCode>,
     pub released: HashSet<KeyCode>,
     pub mouse_delta: (f64, f64),
+    pub mouse_buttons: HashSet<MouseButton>,
 }
 
 impl InputState {
@@ -16,6 +17,7 @@ impl InputState {
             pressed: HashSet::new(),
             released: HashSet::new(),
             mouse_delta: (0.0, 0.0),
+            mouse_buttons: HashSet::new(),
         };
     }
 
@@ -39,4 +41,14 @@ impl InputState {
         self.mouse_delta.0 += delta.0;
         self.mouse_delta.1 += delta.1;
     }
+
+    pub fn mouse_pressed(&mut self, button: MouseButton) {
+        self.mouse_buttons.insert(button);
+    }
+
+    pub fn mouse_released(&mut self, button: MouseButton) {
+        self.mouse_buttons.remove(&button);
+    }
 }
+
+

@@ -19,7 +19,7 @@ use winit::{
     window::Window,
 };
 
-use crate::{ state::State};
+use crate::state::State;
 
 #[derive(Default)]
 struct App {
@@ -82,6 +82,20 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 state.input_state.key_pressed(key_code);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button,
+                ..
+            } => {
+                state.input_state.mouse_pressed(button);
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button,
+                ..
+            } => {
+                state.input_state.mouse_released(button);
             }
             _ => (),
         }

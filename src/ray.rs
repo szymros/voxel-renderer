@@ -8,7 +8,7 @@ pub fn dda(origin: Vec3, dir: Vec3, map: &mut HashMap<IVec3, u32>) -> Option<IVe
     let dir = dir + 0.0001;
     let delta_dist = (1.0 / dir).abs();
     let mut side_dist = (step * (map_pos - origin) + (step * 0.5) + 0.5) * delta_dist;
-    for _ in 0..256 {
+    for _ in 0..16 {
         //sample
         map.insert(map_pos.as_ivec3(), 5);
         // if let Some(_) = map.get(&map_pos.as_ivec3()) {

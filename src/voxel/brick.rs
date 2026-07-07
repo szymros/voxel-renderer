@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use glam::{IVec3, Vec3};
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default)]
 pub struct Voxel {
     pub pallete_index: u32,
     pub r: u8,
@@ -26,7 +26,7 @@ impl Voxel {
 }
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default)]
 pub struct Brick {
     pub occupancy_mask: u64,
     pub child_offset: u32,
