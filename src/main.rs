@@ -3,13 +3,11 @@ mod gui;
 mod hashmap;
 mod input;
 mod model;
-mod ray;
 mod renderer;
 mod scene;
 mod state;
 mod voxel;
-use glam::{Vec2, Vec3};
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
@@ -49,7 +47,7 @@ impl ApplicationHandler for App {
     fn window_event(
         &mut self,
         event_loop: &winit::event_loop::ActiveEventLoop,
-        window_id: winit::window::WindowId,
+        _window_id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
         let state = self.state.as_mut().unwrap();

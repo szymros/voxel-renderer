@@ -24,6 +24,7 @@ impl InputState {
     pub fn clear(&mut self) {
         self.pressed.clear();
         self.released.clear();
+        self.mouse_buttons.clear();
         self.mouse_delta = (0.0, 0.0);
     }
 

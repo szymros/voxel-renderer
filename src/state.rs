@@ -41,6 +41,7 @@ pub struct State {
     pub input_state: InputState,
     camera_controller: CameraController,
     pipeline: Pipeline,
+    world: WorldMap,
 }
 
 impl State {
@@ -97,7 +98,7 @@ impl State {
             .queue
             .write_buffer(pallete_buffer, 0, bytemuck::cast_slice(&pallete));
         world_map.build_buffer_pool_alloc(
-            WORLD_BUFFER_ORIGIN, 
+            WORLD_BUFFER_ORIGIN,
             &render_context.queue,
             &render_context.gpu_resources,
         );
@@ -148,6 +149,7 @@ impl State {
             input_state,
             camera_controller,
             pipeline,
+            world: world_map,
         };
         return state;
     }
@@ -163,9 +165,18 @@ impl State {
             &self.render_context.queue,
             &self.render_context.gpu_resources,
         );
-        if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
-            // raycast    
+        if self.input_state.mouse_buttons.contains(&MouseButton::Left) {
+            self.world
+                .cast_ray(self.camera.origin, self.camera.forward, true);
         }
+        if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
+            self.world
+                .cast_ray(self.camera.origin, self.camera.forward, false);
+        }
+        self.world.update(
+            &self.render_context.queue,
+            &mut self.render_context.gpu_resources,
+        );
     }
 
     pub fn interpolate(&mut self, time_alpha: f32) {
@@ -195,6 +206,9 @@ impl State {
             1.0,
         );
         self.interpolate(time_alpha);
+        // if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
+        //     self.world.dda(self.camera.origin * 16.0, self.camera.forward);
+        // }
         self.render(delta.as_secs_f32());
     }
 

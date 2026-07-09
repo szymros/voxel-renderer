@@ -1,5 +1,4 @@
 use crate::{
-    ray::dda,
     voxel::{
         brick::{Brick, Voxel, build_bricks},
         world::WorldCell,
@@ -24,7 +23,6 @@ pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<Pa
     let sphere = shapes::sphere(IVec3::new(7, 7, 7), 7, 1);
     let (model, pallete) = load_dot_vox_model("teapot.vox", 16);
     // world_map.add_model_map_flat(IVec3::new(1, 1, 1), &sphere, 16);
-    let hit_pos = dda(origin * 16.0, dir, &mut world_map.map);
     world_map.add_model_map_flat(IVec3::new(-1, 1, 1), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-4, 4, 4), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-3, 4, 4), &sphere, 16);

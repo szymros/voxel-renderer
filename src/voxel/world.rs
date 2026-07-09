@@ -5,15 +5,14 @@ use crate::{
     state::WORLD_BUFFER_ORIGIN,
     voxel::{
         brick::{Brick, Voxel, build_bricks},
-        shapes::{self, sphere},
+        shapes,
     },
 };
 use glam::{IVec3, Vec3};
-use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
+use rayon::{
+    iter::{IntoParallelRefIterator, ParallelIterator},
 };
+use std::collections::{HashMap, HashSet};
 
 pub const RENDER_DISTANCE: u32 = 64;
 pub const BRICK_SIZE: u32 = 16;
@@ -33,20 +32,20 @@ pub struct WorldMap {
     pub voxel_buffer: PoolAllocBuffer<Voxel>,
     pub brick_buffer: PoolAllocBuffer<Brick>,
     pub dirty_bricks: HashSet<IVec3>,
-    brush: Rc<Vec<u32>>,
+    brush: Vec<(IVec3, u32)>,
 }
 
 impl WorldMap {
     pub fn new(device: &wgpu::Device, resources: &mut GpuResources) -> WorldMap {
         // max size buffers
-        let brush = Rc::new(shapes::sphere(IVec3::new(7, 7, 7), 7, 1));
+        let brush = shapes::sphere2(IVec3::new(7, 7, 7), 7);
         let voxel_buffer: PoolAllocBuffer<Voxel> =
             PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
         let brick_buffer: PoolAllocBuffer<Brick> =
             PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
         let map_buffer_handle = resources.create_buffer(
             device,
-            (RENDER_DISTANCE * RENDER_DISTANCE * RENDER_DISTANCE * 8 + 64) as u64,
+            (RENDER_DISTANCE * RENDER_DISTANCE * RENDER_DISTANCE * 8) as u64,
             "map_buffer",
             STORAGE_BUFFER_USAGES,
         );
@@ -61,9 +60,19 @@ impl WorldMap {
         };
     }
 
-    pub fn brush(&mut self, pos: IVec3) {
-        let brush = Rc::clone(&self.brush);
-        self.add_model_map_flat(pos, &brush, 16);
+    pub fn use_brush(&mut self, pos: IVec3, brush_radius: u32, add: bool) -> HashSet<IVec3> {
+        let mut to_brick: HashSet<IVec3> = HashSet::new();
+        let brush_translation = pos - brush_radius as i32;
+        for (inner_pos, voxel) in self.brush.iter() {
+            let world_space_pos = brush_translation + inner_pos;
+            to_brick.insert(world_space_pos.div_euclid(IVec3::splat(BRICK_SIZE as i32)));
+            if add {
+                self.map.insert(world_space_pos, *voxel);
+            } else {
+                self.map.remove(&world_space_pos);
+            }
+        }
+        return to_brick;
     }
 
     pub fn add_model_map_flat(&mut self, world_pos: IVec3, model: &[u32], model_size: i32) {
@@ -102,14 +111,20 @@ impl WorldMap {
         let mut to_brick: HashSet<IVec3> = HashSet::new();
         let voxel_space_pos = world_pos * BRICK_SIZE as i32;
         for (pos, voxel) in model.iter() {
-            to_brick.insert((voxel_space_pos + pos) / 16);
+            to_brick.insert((voxel_space_pos + pos) / BRICK_SIZE as i32);
             self.map.insert(voxel_space_pos + pos, *voxel);
         }
         for p in to_brick.iter() {
             let mut bricks: Vec<Brick> = Vec::new();
             let mut voxels: Vec<Voxel> = Vec::new();
 
-            let root_brick = build_bricks(p * 16, &mut bricks, &mut voxels, 4, &self.map);
+            let root_brick = build_bricks(
+                p * BRICK_SIZE as i32,
+                &mut bricks,
+                &mut voxels,
+                4,
+                &self.map,
+            );
             self.map_bricked.insert(
                 *p,
                 WorldCell {
@@ -126,7 +141,7 @@ impl WorldMap {
         let mut to_brick: HashSet<IVec3> = HashSet::new();
         let voxel_space_pos = world_pos * BRICK_SIZE as i32;
         for (pos, voxel) in model.iter() {
-            to_brick.insert((voxel_space_pos + pos) / 16);
+            to_brick.insert((voxel_space_pos + pos) / BRICK_SIZE as i32);
             self.map.insert(voxel_space_pos + pos, *voxel);
         }
         let cells: Vec<(IVec3, WorldCell)> = to_brick
@@ -135,7 +150,13 @@ impl WorldMap {
                 let mut bricks: Vec<Brick> = Vec::new();
                 let mut voxels: Vec<Voxel> = Vec::new();
 
-                let root_brick = build_bricks(pos * 16, &mut bricks, &mut voxels, 4, &self.map);
+                let root_brick = build_bricks(
+                    pos * BRICK_SIZE as i32,
+                    &mut bricks,
+                    &mut voxels,
+                    4,
+                    &self.map,
+                );
 
                 (
                     *pos,
@@ -182,73 +203,88 @@ impl WorldMap {
         gpu_resources.write_buffer(queue, &self.map_buffer_handle, &bytemuck::cast_slice(&map));
     }
 
-    pub fn dda(&mut self, origin: Vec3, dir: Vec3) -> Option<IVec3> {
+    pub fn cast_ray(&mut self, origin: Vec3, dir: Vec3, add: bool) {
+        let (hit_pos, hit) = self.dda(origin, dir);
+        if hit || add {
+            let to_brick = self.use_brush(hit_pos, 7, add);
+            self.dirty_bricks.extend(to_brick.iter());
+        }
+    }
+
+    pub fn dda(&mut self, origin: Vec3, dir: Vec3) -> (IVec3, bool) {
+        let origin = origin * BRICK_SIZE as f32;
         let mut map_pos = origin.floor();
         let step: Vec3 = dir.signum();
         let dir = dir + 0.0001;
         let delta_dist = (1.0 / dir).abs();
         let mut side_dist = (step * (map_pos - origin) + (step * 0.5) + 0.5) * delta_dist;
-        for _ in 0..16 {
-            //sample
-            self.map.insert(map_pos.as_ivec3(), 5);
-            // if let Some(_) = map.get(&map_pos.as_ivec3()) {
-            //     return Some(map_pos.as_ivec3());
-            // }
-            self.dirty_bricks.insert((map_pos / 16.0).as_ivec3());
+        for _ in 0..64 {
+            if self.map.get(&map_pos.as_ivec3()).is_some() {
+                return (map_pos.as_ivec3(), true);
+            }
             let mut mask = Vec3::ZERO;
             mask[side_dist.min_position()] = 1.0;
             side_dist += mask * delta_dist;
             map_pos += mask * step;
         }
-        return None;
+        return (map_pos.as_ivec3(), false);
     }
 
-    fn rebuild_brick(
-        &mut self,
-        brick_pos: IVec3,
-        queue: &wgpu::Queue,
-        gpu_resources: &mut GpuResources,
-    ) {
-        if let Some(cell) = self.map_bricked.get_mut(&brick_pos) {
-            if let Some([b_idx, v_idx]) = cell.allocated_at {
-                self.brick_buffer.free(b_idx, cell.bricks.len() as u32 + 1);
-                self.voxel_buffer.free(v_idx, cell.voxels.len() as u32);
+    pub fn update(&mut self, queue: &wgpu::Queue, gpu_resources: &mut GpuResources) {
+        let dirty_bricks = self.dirty_bricks.drain().collect::<Vec<IVec3>>();
+        let mut updated_cells: Vec<(IVec3, WorldCell)> = dirty_bricks
+            .par_iter()
+            .map(|pos| (pos.clone(), WorldMap::rebuild_brick(&self.map, *pos)))
+            .collect();
+        for (pos, updated_cell) in updated_cells.iter_mut() {
+            if let Some(cell) = self.map_bricked.get_mut(&pos) {
+                if let Some([b_idx, v_idx]) = cell.allocated_at {
+                    self.brick_buffer.free(b_idx, cell.bricks.len() as u32 + 1);
+                    self.voxel_buffer.free(v_idx, cell.voxels.len() as u32);
+                }
             }
+            let brick_idx = self
+                .brick_buffer
+                .alloc_and_write(&[&[updated_cell.root_brick], &updated_cell.bricks[..]].concat());
+            let voxel_idx = self.voxel_buffer.alloc_and_write(&updated_cell.voxels[..]);
+            updated_cell.allocated_at = Some([brick_idx, voxel_idx]);
+            let side_len = RENDER_DISTANCE as i32;
+            let buffer_space_pos = *pos - WORLD_BUFFER_ORIGIN;
+            let buffer_offset = (buffer_space_pos.x
+                + buffer_space_pos.y * side_len
+                + buffer_space_pos.z * side_len * side_len) as u64
+                * 8;
+            let map_buffer = gpu_resources
+                .buffers
+                .get(&self.map_buffer_handle)
+                .expect("dangling handle for map buffer");
+            queue.write_buffer(
+                &map_buffer,
+                buffer_offset,
+                bytemuck::cast_slice(&[brick_idx, voxel_idx]),
+            );
+            self.map_bricked.insert(*pos, updated_cell.clone());
         }
-        let mut bricks: Vec<Brick> = Vec::new();
-        let mut voxels: Vec<Voxel> = Vec::new();
-        let root_brick = build_bricks(brick_pos, &mut bricks, &mut voxels, 4, &self.map);
-        let brick_idx = self
-            .brick_buffer
-            .alloc_and_write(&[&[root_brick], &bricks[..]].concat());
-        let voxel_idx = self.voxel_buffer.alloc_and_write(&voxels[..]);
-        self.map_bricked.insert(
-            brick_pos,
-            WorldCell {
-                root_brick,
-                bricks,
-                voxels,
-                allocated_at: Some([brick_idx, voxel_idx]),
-            },
-        );
-        let side_len = RENDER_DISTANCE as i32;
-        let buffer_space_pos = brick_pos - WORLD_BUFFER_ORIGIN;
-        let buffer_offset = (buffer_space_pos.x
-            + buffer_space_pos.y * side_len
-            + buffer_space_pos.z * side_len * side_len) as u64
-            * 4;
-        let map_buffer = gpu_resources
-            .buffers
-            .get(&self.map_buffer_handle)
-            .expect("dangling handle for map buffer");
-        queue.write_buffer(&map_buffer, buffer_offset, &[]);
-        // self.map_bricked.insert(k, v)
-    }
-
-    pub fn update(&mut self, queue: &wgpu::Queue, gpu_resources: &GpuResources) {
-        for pos in self.dirty_bricks.iter() {}
         self.brick_buffer.flush(queue, gpu_resources);
         self.voxel_buffer.flush(queue, gpu_resources);
+    }
+
+    fn rebuild_brick(map: &HashMap<IVec3, u32>, brick_pos: IVec3) -> WorldCell {
+        let mut bricks: Vec<Brick> = Vec::new();
+        let mut voxels: Vec<Voxel> = Vec::new();
+        let root_brick = build_bricks(
+            brick_pos * BRICK_SIZE as i32,
+            &mut bricks,
+            &mut voxels,
+            4,
+            &map,
+        );
+        return WorldCell {
+            root_brick,
+            bricks,
+            voxels,
+            allocated_at: None,
+        };
     }
 
     // the map that is currently passed is offset to brick and voxel
