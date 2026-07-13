@@ -12,14 +12,15 @@ use crate::{
     input::InputState,
     model::PalleteEntry,
     renderer::{
-        binding::{Binding, Globals, STORAGE_BUFFER_USAGES},
-        pipelines::Pipeline,
+        binding::{
+            Binding, BufferHandle, GBuffer, Globals, STORAGE_BUFFER_USAGES, TextureBindingType,
+        },
+        pipelines::{ComputePipeline, RenderPipeline},
         renderer_context::RenderContext,
-        shaders::MAIN_SHADER,
-        store,
+        shaders::{BLIT_SHADER, COMPUTE_SHADER, HASHMAP_SHADER},
     },
     scene::create_scene,
-    voxel::world::{RENDER_DISTANCE, WorldMap},
+    voxel::world::WorldMap,
 };
 
 pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
@@ -40,8 +41,12 @@ pub struct State {
     time_accum: Duration,
     pub input_state: InputState,
     camera_controller: CameraController,
-    pipeline: Pipeline,
     world: WorldMap,
+    compute: ComputePipeline,
+    blit: RenderPipeline,
+    hashmap_shader: ComputePipeline,
+    hashmap_keys: BufferHandle,
+    hashmap_values: BufferHandle,
 }
 
 impl State {
@@ -130,12 +135,108 @@ impl State {
             ],
         );
 
-        let pipeline = Pipeline::new(
+        let gbuffer = GBuffer::new(
             &render_context.device,
-            MAIN_SHADER,
-            vec!["globals".to_string(), "storage".to_string()],
+            &mut render_context.gpu_resources,
+            (screen_size.width, screen_size.height),
+        );
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "gbuffer",
+            vec![
+                Binding::Texture {
+                    binding: 0,
+                    handle: gbuffer.albedo.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    bind_type: TextureBindingType::Storage,
+                },
+                Binding::Texture {
+                    binding: 1,
+                    handle: gbuffer.normals.texture_view_handle,
+                    format: wgpu::TextureFormat::Rgba8Uint,
+                    bind_type: TextureBindingType::Storage,
+                },
+                Binding::Texture {
+                    binding: 2,
+                    handle: gbuffer.depth.texture_view_handle,
+                    format: wgpu::TextureFormat::R32Float,
+                    bind_type: TextureBindingType::Storage,
+                },
+            ],
+        );
+        let compute = ComputePipeline::new(
+            &render_context.device,
+            COMPUTE_SHADER,
+            "compute",
+            vec![
+                "globals".to_string(),
+                "storage".to_string(),
+                "gbuffer".to_string(),
+            ],
+            &render_context.gpu_resources,
+            (screen_size.width / 8, screen_size.height / 8, 1),
+        );
+
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "blit_bg",
+            vec![
+                Binding::Texture {
+                    binding: 0,
+                    handle: gbuffer.albedo.texture_view_handle,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    bind_type: TextureBindingType::Texture,
+                },
+                Binding::Sampler {
+                    binding: 1,
+                    handle: gbuffer.albedo.sampler_handle,
+                },
+            ],
+        );
+        let blit = RenderPipeline::new(
+            &render_context.device,
+            BLIT_SHADER,
+            "blit",
+            vec!["blit_bg".to_string()],
             &render_context.gpu_resources,
             render_context.surface_format,
+        );
+
+        let hashmap_keys = render_context.gpu_resources.create_buffer(
+            &render_context.device,
+            1920 * 1080 * 4 * 2,
+            "hashmap",
+            STORAGE_BUFFER_USAGES,
+        );
+        let hashmap_values = render_context.gpu_resources.create_buffer(
+            &render_context.device,
+            1920 * 1080 * 4 * 2,
+            "hashmap_values",
+            STORAGE_BUFFER_USAGES,
+        );
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "hashmap_bg",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: hashmap_keys.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: hashmap_values.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+            ],
+        );
+        let hashmap_shader = ComputePipeline::new(
+            &render_context.device,
+            HASHMAP_SHADER,
+            "hashmap_shader",
+            vec!["gbuffer".to_string(), "hashmap_bg".to_string()],
+            &render_context.gpu_resources,
+            (screen_size.width / 8, screen_size.height / 8, 1),
         );
 
         let state = State {
@@ -148,8 +249,12 @@ impl State {
             time_accum: Duration::ZERO,
             input_state,
             camera_controller,
-            pipeline,
             world: world_map,
+            compute,
+            blit,
+            hashmap_shader,
+            hashmap_keys,
+            hashmap_values,
         };
         return state;
     }
@@ -206,9 +311,6 @@ impl State {
             1.0,
         );
         self.interpolate(time_alpha);
-        // if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
-        //     self.world.dda(self.camera.origin * 16.0, self.camera.forward);
-        // }
         self.render(delta.as_secs_f32());
     }
 
@@ -224,6 +326,20 @@ impl State {
             .render_context
             .device
             .create_command_encoder(&Default::default());
+        let hashmap_keys = self.render_context.gpu_resources.buffers.get(&self.hashmap_keys).expect("");
+        let hashmap_values = self.render_context.gpu_resources.buffers.get(&self.hashmap_keys).expect("");
+        encoder.clear_buffer(hashmap_keys, 0, None);
+        encoder.clear_buffer(hashmap_values, 0, None);
+        {
+            let mut compute_pass = &mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: None,
+                timestamp_writes: None,
+            });
+            self.compute
+                .compute(&mut compute_pass, &self.render_context.gpu_resources);
+            // self.hashmap_shader
+            //     .compute(&mut compute_pass, &self.render_context.gpu_resources);
+        }
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -245,7 +361,7 @@ impl State {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            self.pipeline
+            self.blit
                 .draw(&mut render_pass, &self.render_context.gpu_resources);
         }
         self.gui.render(

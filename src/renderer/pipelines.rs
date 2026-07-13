@@ -1,23 +1,20 @@
-use wgpu::{
-    BindGroupLayout, RenderPass, RenderPipeline,
-    RenderPipelineDescriptor, ShaderModuleDescriptor, TextureFormat,
-};
-
 use crate::renderer::binding::{GpuResources, LayoutHandle};
 
-pub struct Pipeline {
-    pipeline: RenderPipeline,
+pub struct ComputePipeline {
+    pipeline: wgpu::ComputePipeline,
     bind_groups: Vec<String>,
+    work_groups: (u32, u32, u32),
 }
 
-impl Pipeline {
+impl ComputePipeline {
     pub fn new(
         device: &wgpu::Device,
-        shader_descriptor: ShaderModuleDescriptor,
+        shader_descriptor: wgpu::ShaderModuleDescriptor,
+        label: &str,
         bind_groups: Vec<String>,
         gpu_resources: &GpuResources,
-        surface_format: TextureFormat,
-    ) -> Pipeline {
+        work_groups: (u32, u32, u32),
+    ) -> ComputePipeline {
         let shader = device.create_shader_module(shader_descriptor);
         let layout_handles: Vec<LayoutHandle> = bind_groups
             .iter()
@@ -30,7 +27,79 @@ impl Pipeline {
                     .clone()
             })
             .collect();
-        let layouts: Vec<&BindGroupLayout> = layout_handles
+        let layouts: Vec<&wgpu::BindGroupLayout> = layout_handles
+            .iter()
+            .map(|handle| {
+                gpu_resources
+                    .layouts
+                    .get(handle)
+                    .expect("hanging layout handle")
+            })
+            .collect();
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &layouts,
+            push_constant_ranges: &[],
+        });
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            module: &shader,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        return ComputePipeline {
+            pipeline,
+            bind_groups,
+            work_groups,
+        };
+    }
+
+    pub fn compute(&mut self, compute_pass: &mut wgpu::ComputePass, gpu_resources: &GpuResources) {
+        for (idx, bind_group_name) in self.bind_groups.iter().enumerate() {
+            let bind_group = gpu_resources
+                .bind_groups
+                .get(bind_group_name)
+                .expect(&format!("Bind group {} missing", bind_group_name));
+            compute_pass.set_bind_group(idx as u32, &bind_group.bind_group, &[]);
+        }
+        compute_pass.set_pipeline(&self.pipeline);
+        compute_pass.dispatch_workgroups(
+            self.work_groups.0,
+            self.work_groups.1,
+            self.work_groups.2,
+        );
+    }
+}
+
+pub struct RenderPipeline {
+    pipeline: wgpu::RenderPipeline,
+    bind_groups: Vec<String>,
+}
+
+impl RenderPipeline {
+    pub fn new(
+        device: &wgpu::Device,
+        shader_descriptor: wgpu::ShaderModuleDescriptor,
+        label: &str,
+        bind_groups: Vec<String>,
+        gpu_resources: &GpuResources,
+        surface_format: wgpu::TextureFormat,
+    ) -> RenderPipeline {
+        let shader = device.create_shader_module(shader_descriptor);
+        let layout_handles: Vec<LayoutHandle> = bind_groups
+            .iter()
+            .map(|handle| {
+                gpu_resources
+                    .bind_groups
+                    .get(handle)
+                    .expect(&format!("missing bind group {}", handle))
+                    .layout_handle
+                    .clone()
+            })
+            .collect();
+        let layouts: Vec<&wgpu::BindGroupLayout> = layout_handles
             .iter()
             .map(|handle| {
                 gpu_resources
@@ -44,8 +113,8 @@ impl Pipeline {
             bind_group_layouts: &layouts,
             push_constant_ranges: &[],
         });
-        let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("MainPipeline"),
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
                 module: &shader,
@@ -65,13 +134,13 @@ impl Pipeline {
             multiview: None,
             cache: None,
         });
-        return Pipeline {
+        return RenderPipeline {
             pipeline,
             bind_groups,
         };
     }
 
-    pub fn draw(&self, render_pass: &mut RenderPass, gpu_resources: &GpuResources) {
+    pub fn draw(&self, render_pass: &mut wgpu::RenderPass, gpu_resources: &GpuResources) {
         for (idx, bind_group_name) in self.bind_groups.iter().enumerate() {
             let bind_group = gpu_resources
                 .bind_groups

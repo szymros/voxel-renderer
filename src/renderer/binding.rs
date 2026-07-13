@@ -1,9 +1,9 @@
+use glam::Vec3;
 use std::any::type_name;
 use std::collections::{HashMap, HashSet};
 
 use crate::renderer::store::{Handle, Slab};
 use crate::{state::WORLD_BUFFER_ORIGIN, voxel::world::RENDER_DISTANCE};
-use glam::Vec3;
 
 pub const UNIFORM_BUFFER_USAGES: wgpu::BufferUsages =
     wgpu::BufferUsages::UNIFORM.union(wgpu::BufferUsages::COPY_DST);
@@ -13,9 +13,15 @@ pub const STORAGE_BUFFER_USAGES: wgpu::BufferUsages =
 pub const MAX_STORAGE_BUFF_SIZE: u64 = 134217728;
 
 pub type BufferHandle = Handle<wgpu::Buffer>;
-pub type TextureHandle = Handle<wgpu::TextureView>;
+pub type TextureViewHandle = Handle<wgpu::TextureView>;
+pub type TextureHandle = Handle<wgpu::Texture>;
 pub type SamplerHandle = Handle<wgpu::Sampler>;
 pub type LayoutHandle = Handle<wgpu::BindGroupLayout>;
+
+pub enum TextureBindingType {
+    Storage,
+    Texture,
+}
 
 pub enum Binding {
     Buffer {
@@ -25,7 +31,9 @@ pub enum Binding {
     },
     Texture {
         binding: u32,
-        handle: TextureHandle,
+        handle: TextureViewHandle,
+        format: wgpu::TextureFormat,
+        bind_type: TextureBindingType,
     },
     Sampler {
         binding: u32,
@@ -41,7 +49,8 @@ pub struct StoredBindGroup {
 
 pub struct GpuResources {
     pub buffers: Slab<wgpu::Buffer>,
-    pub textures: Slab<wgpu::TextureView>,
+    pub texture_views: Slab<wgpu::TextureView>,
+    pub textures: Slab<wgpu::Texture>,
     pub samplers: Slab<wgpu::Sampler>,
     pub layouts: Slab<wgpu::BindGroupLayout>,
     pub bind_groups: HashMap<String, StoredBindGroup>,
@@ -51,6 +60,7 @@ impl GpuResources {
     pub fn new() -> GpuResources {
         return GpuResources {
             buffers: Slab::new(),
+            texture_views: Slab::new(),
             textures: Slab::new(),
             samplers: Slab::new(),
             layouts: Slab::new(),
@@ -80,9 +90,58 @@ impl GpuResources {
         queue.write_buffer(buffer, 0, data);
     }
 
-    pub fn create_texture() {
-        todo!();
+    pub fn create_texture(
+        &mut self,
+        device: &wgpu::Device,
+        tex_size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> TextureResource {
+        let texture_size = wgpu::Extent3d {
+            width: tex_size.0,
+            height: tex_size.1,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(""),
+            size: texture_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            view_formats: &[format],
+        });
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: None,
+            format: Some(format),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            usage: None,
+            aspect: wgpu::TextureAspect::All,
+            base_mip_level: 0,
+            mip_level_count: None,
+            base_array_layer: 0,
+            array_layer_count: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: None,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let texture_handle = self.textures.insert(texture);
+        let texture_view_handle = self.texture_views.insert(texture_view);
+        let sampler_handle = self.samplers.insert(sampler);
+        return TextureResource {
+            texture_handle,
+            texture_view_handle,
+            sampler_handle,
+        };
     }
+
     pub fn create_bind_group_layout(
         &mut self,
         device: &wgpu::Device,
@@ -98,7 +157,7 @@ impl GpuResources {
                     ..
                 } => wgpu::BindGroupLayoutEntry {
                     binding: *binding,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: *buffer_type,
                         has_dynamic_offset: false,
@@ -106,8 +165,34 @@ impl GpuResources {
                     },
                     count: None,
                 },
-                Binding::Texture { binding, handle } => todo!(),
-                Binding::Sampler { binding, handle } => todo!(),
+                Binding::Texture {
+                    binding,
+                    format,
+                    bind_type,
+                    ..
+                } => wgpu::BindGroupLayoutEntry {
+                    binding: *binding,
+                    visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
+                    ty: match bind_type {
+                        TextureBindingType::Storage => wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: *format,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        TextureBindingType::Texture => wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    },
+                    count: None,
+                },
+                Binding::Sampler { binding, .. } => wgpu::BindGroupLayoutEntry {
+                    binding: *binding,
+                    visibility: wgpu::ShaderStages::COMPUTE | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             })
             .collect();
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -151,9 +236,11 @@ impl GpuResources {
                             resource: buffer.as_entire_binding(),
                         }
                     }
-                    Binding::Texture { binding, handle } => {
+                    Binding::Texture {
+                        binding, handle, ..
+                    } => {
                         let texture = self
-                            .textures
+                            .texture_views
                             .get(handle)
                             .expect(&format!("dangling texture handle for {}", name));
                         wgpu::BindGroupEntry {
@@ -316,5 +403,37 @@ impl<T: bytemuck::Pod + bytemuck::Zeroable + Clone + Copy + Default> PoolAllocBu
             return;
         }
         gpu_resources.write_buffer(queue, &self.handle, bytemuck::cast_slice(&self.data));
+    }
+}
+
+pub struct TextureResource {
+    pub texture_handle: TextureHandle,
+    pub texture_view_handle: TextureViewHandle,
+    pub sampler_handle: SamplerHandle,
+}
+
+pub struct GBuffer {
+    pub albedo: TextureResource,
+    pub normals: TextureResource,
+    pub depth: TextureResource,
+}
+
+impl GBuffer {
+    pub fn new(
+        device: &wgpu::Device,
+        gpu_resources: &mut GpuResources,
+        screen_size: (u32, u32),
+    ) -> GBuffer {
+        let albedo =
+            gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::Rgba8Unorm);
+        let normals =
+            gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::Rgba8Uint);
+        let depth =
+            gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::R32Float);
+        return GBuffer {
+            albedo,
+            normals,
+            depth,
+        };
     }
 }
