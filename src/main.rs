@@ -1,4 +1,5 @@
 mod camera;
+mod bindings;
 mod gui;
 mod hashmap;
 mod input;
@@ -30,7 +31,7 @@ impl ApplicationHandler for App {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_inner_size(PhysicalSize::new(1600, 1200))
+                        .with_inner_size(PhysicalSize::new(1920, 1080))
                         .with_title("hello")
                         .with_visible(true),
                 )

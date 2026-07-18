@@ -7,17 +7,19 @@ use glam::{IVec3, Vec3};
 use winit::{event::MouseButton, window::Window};
 
 use crate::{
+    bindings::{GBuffer, Globals, SpatialHash},
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
     model::PalleteEntry,
     renderer::{
-        binding::{
-            Binding, BufferHandle, GBuffer, Globals, STORAGE_BUFFER_USAGES, TextureBindingType,
-        },
         pipelines::{ComputePipeline, RenderPipeline},
         renderer_context::RenderContext,
-        shaders::{BLIT_SHADER, COMPUTE_SHADER, HASHMAP_SHADER},
+        resources::{Binding, BufferHandle, STORAGE_BUFFER_USAGES, TextureBindingType},
+        shaders::{
+            BLIT_SHADER, INDIRECT_ARGS_BUILDER,
+            compose_geometry_pass, compose_shade_voxel_pass,
+        },
     },
     scene::create_scene,
     voxel::world::WorldMap,
@@ -45,8 +47,10 @@ pub struct State {
     compute: ComputePipeline,
     blit: RenderPipeline,
     hashmap_shader: ComputePipeline,
-    hashmap_keys: BufferHandle,
-    hashmap_values: BufferHandle,
+    indirect_prepare_shader: ComputePipeline,
+    spatial_hash: SpatialHash,
+    indirect: BufferHandle,
+    gbuffer: GBuffer,
 }
 
 impl State {
@@ -61,10 +65,15 @@ impl State {
         );
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
+        let gbuffer = GBuffer::new(
+            &render_context.device,
+            &mut render_context.gpu_resources,
+            (screen_size.width, screen_size.height),
+        );
         let globals = Globals::new(
             screen_size.width,
             screen_size.height,
-            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(-1.1, -1.1, -1.1),
             &render_context.device,
             &mut render_context.gpu_resources,
             &render_context.queue,
@@ -135,10 +144,33 @@ impl State {
             ],
         );
 
-        let gbuffer = GBuffer::new(
+        let spatial_hash = SpatialHash::new(
             &render_context.device,
+            &render_context.queue,
             &mut render_context.gpu_resources,
-            (screen_size.width, screen_size.height),
+            1920 * 1080 * 4,
+        );
+        let indirect = render_context.gpu_resources.create_buffer(
+            &render_context.device,
+            12,
+            "indirect",
+            STORAGE_BUFFER_USAGES | wgpu::BufferUsages::INDIRECT,
+        );
+        render_context.gpu_resources.create_bind_group(
+            &render_context.device,
+            "indirect",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: indirect.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: spatial_hash.queue_count.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+            ],
         );
         render_context.gpu_resources.create_bind_group(
             &render_context.device,
@@ -149,30 +181,57 @@ impl State {
                     handle: gbuffer.albedo.texture_view_handle.clone(),
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     bind_type: TextureBindingType::Storage,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 },
                 Binding::Texture {
                     binding: 1,
-                    handle: gbuffer.normals.texture_view_handle,
-                    format: wgpu::TextureFormat::Rgba8Uint,
+                    handle: gbuffer.normals.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::Rgba8Snorm,
                     bind_type: TextureBindingType::Storage,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 },
                 Binding::Texture {
                     binding: 2,
-                    handle: gbuffer.depth.texture_view_handle,
-                    format: wgpu::TextureFormat::R32Float,
+                    handle: gbuffer.depth.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::R32Uint,
                     bind_type: TextureBindingType::Storage,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: spatial_hash.hashmap_keys.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: spatial_hash.hashmap_values.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: spatial_hash.queue.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 6,
+                    handle: spatial_hash.queue_count.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
                 },
             ],
         );
         let compute = ComputePipeline::new(
             &render_context.device,
-            COMPUTE_SHADER,
+            compose_geometry_pass(),
             "compute",
-            vec![
-                "globals".to_string(),
-                "storage".to_string(),
-                "gbuffer".to_string(),
-            ],
+            vec!["globals", "storage", "gbuffer"],
+            &render_context.gpu_resources,
+            (screen_size.width / 8, screen_size.height / 8, 1),
+        );
+        let hashmap_shader = ComputePipeline::new(
+            &render_context.device,
+            compose_shade_voxel_pass(),
+            "hashmap_shader",
+            vec!["globals", "storage", "gbuffer"],
             &render_context.gpu_resources,
             (screen_size.width / 8, screen_size.height / 8, 1),
         );
@@ -183,13 +242,39 @@ impl State {
             vec![
                 Binding::Texture {
                     binding: 0,
-                    handle: gbuffer.albedo.texture_view_handle,
+                    handle: gbuffer.albedo.texture_view_handle.clone(),
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     bind_type: TextureBindingType::Texture,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 },
-                Binding::Sampler {
+                Binding::Texture {
                     binding: 1,
-                    handle: gbuffer.albedo.sampler_handle,
+                    handle: gbuffer.normals.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::Rgba8Snorm,
+                    bind_type: TextureBindingType::Texture,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                },
+                Binding::Texture {
+                    binding: 2,
+                    handle: gbuffer.depth.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::R32Uint,
+                    bind_type: TextureBindingType::Texture,
+                    sample_type: wgpu::TextureSampleType::Uint,
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: spatial_hash.hashmap_keys.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: spatial_hash.hashmap_values.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: spatial_hash.hashmap_size.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
             ],
         );
@@ -197,46 +282,17 @@ impl State {
             &render_context.device,
             BLIT_SHADER,
             "blit",
-            vec!["blit_bg".to_string()],
+            vec!["blit_bg", "globals"],
             &render_context.gpu_resources,
             render_context.surface_format,
         );
-
-        let hashmap_keys = render_context.gpu_resources.create_buffer(
+        let indirect_prepare_shader = ComputePipeline::new(
             &render_context.device,
-            1920 * 1080 * 4 * 2,
-            "hashmap",
-            STORAGE_BUFFER_USAGES,
-        );
-        let hashmap_values = render_context.gpu_resources.create_buffer(
-            &render_context.device,
-            1920 * 1080 * 4 * 2,
-            "hashmap_values",
-            STORAGE_BUFFER_USAGES,
-        );
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
-            "hashmap_bg",
-            vec![
-                Binding::Buffer {
-                    binding: 0,
-                    handle: hashmap_keys.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
-                },
-                Binding::Buffer {
-                    binding: 1,
-                    handle: hashmap_values.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
-                },
-            ],
-        );
-        let hashmap_shader = ComputePipeline::new(
-            &render_context.device,
-            HASHMAP_SHADER,
-            "hashmap_shader",
-            vec!["gbuffer".to_string(), "hashmap_bg".to_string()],
+            INDIRECT_ARGS_BUILDER,
+            "indirect_prepare_shader",
+            vec!["indirect"],
             &render_context.gpu_resources,
-            (screen_size.width / 8, screen_size.height / 8, 1),
+            (1,1,1),
         );
 
         let state = State {
@@ -253,8 +309,10 @@ impl State {
             compute,
             blit,
             hashmap_shader,
-            hashmap_keys,
-            hashmap_values,
+            spatial_hash,
+            indirect_prepare_shader,
+            indirect,
+            gbuffer,
         };
         return state;
     }
@@ -315,7 +373,17 @@ impl State {
     }
 
     pub fn render(&mut self, delta_time: f32) {
-        let surface_texture = self.render_context.surface.get_current_texture().unwrap();
+        let surface_texture = match self.render_context.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(surface_texture) => surface_texture,
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Suboptimal(_) => {
+                self.render_context.configure_surface();
+                return;
+            }
+            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Validation => {
+                panic!();
+            }
+        };
         let texture_view = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor {
@@ -326,19 +394,56 @@ impl State {
             .render_context
             .device
             .create_command_encoder(&Default::default());
-        let hashmap_keys = self.render_context.gpu_resources.buffers.get(&self.hashmap_keys).expect("");
-        let hashmap_values = self.render_context.gpu_resources.buffers.get(&self.hashmap_keys).expect("");
-        encoder.clear_buffer(hashmap_keys, 0, None);
-        encoder.clear_buffer(hashmap_values, 0, None);
+        self.spatial_hash
+            .clear(&mut encoder, &mut self.render_context.gpu_resources);
+        let texture = self
+            .render_context
+            .gpu_resources
+            .textures
+            .get(&self.gbuffer.depth.texture_handle)
+            .expect("");
+        let width = self.window.inner_size().width;
+        let height = self.window.inner_size().height;
+        let clear_size = (width * height * 4) as usize;
+        self.render_context.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &vec![0u8; clear_size],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4 * self.window.inner_size().width),
+                rows_per_image: Some(self.window.inner_size().height),
+            },
+            wgpu::Extent3d {
+                width: self.window.inner_size().width,
+                height: self.window.inner_size().height,
+                depth_or_array_layers: 1,
+            },
+        );
         {
             let mut compute_pass = &mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
                 timestamp_writes: None,
             });
-            self.compute
-                .compute(&mut compute_pass, &self.render_context.gpu_resources);
-            // self.hashmap_shader
-            //     .compute(&mut compute_pass, &self.render_context.gpu_resources);
+            self.compute.compute(
+                &mut compute_pass,
+                self.compute.work_groups,
+                &self.render_context.gpu_resources,
+            );
+            self.indirect_prepare_shader.compute(
+                &mut compute_pass,
+                (1, 1, 1),
+                &self.render_context.gpu_resources,
+            );
+            self.hashmap_shader.compute_indirect(
+                &mut compute_pass,
+                &self.render_context.gpu_resources,
+                self.indirect.clone()
+            );
         }
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -360,6 +465,7 @@ impl State {
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
+                multiview_mask: None,
             });
             self.blit
                 .draw(&mut render_pass, &self.render_context.gpu_resources);

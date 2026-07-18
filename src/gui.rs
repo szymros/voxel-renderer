@@ -91,6 +91,7 @@ impl Gui {
             timestamp_writes: None,
             label: Some("egui main render pass"),
             occlusion_query_set: None,
+            multiview_mask: None,
         });
 
         self.egui_renderer.render(

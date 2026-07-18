@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::renderer::binding::BufferHandle;
+use crate::renderer::resources::BufferHandle;
 
 #[derive(Copy, Clone, Debug)]
 pub struct Handle<T> {

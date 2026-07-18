@@ -1,5 +1,5 @@
 use crate::{
-    renderer::binding::{
+    renderer::resources::{
         BufferHandle, GpuResources, MAX_STORAGE_BUFF_SIZE, PoolAllocBuffer, STORAGE_BUFFER_USAGES,
     },
     state::WORLD_BUFFER_ORIGIN,

@@ -3,7 +3,7 @@ use winit::keyboard::KeyCode;
 
 use crate::{
     input::InputState,
-    renderer::binding::{BufferHandle, GpuResources, UNIFORM_BUFFER_USAGES},
+    renderer::resources::{BufferHandle, GpuResources, UNIFORM_BUFFER_USAGES},
 };
 
 const PITCH_LIMIT: f32 = 1.54;
@@ -111,7 +111,7 @@ impl CameraController {
             previous_state: camera,
             acceleration: 50.0,
             deacceleration: 20.0,
-            max_speed: 5.0,
+            max_speed: 4.0,
             mouse_senitivity: 0.005,
         };
     }

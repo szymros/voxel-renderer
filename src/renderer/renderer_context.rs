@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
-use crate::renderer::binding::GpuResources;
+use crate::renderer::{resources::GpuResources};
 
 pub struct RenderContext {
     pub window: Arc<Window>,
@@ -15,7 +15,7 @@ pub struct RenderContext {
 
 impl RenderContext {
     pub async fn new(window: Arc<Window>) -> RenderContext {
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         println!("instance {:?}", instance);
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptionsBase::default())
@@ -56,6 +56,7 @@ impl RenderContext {
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![self.surface_format.add_srgb_suffix()],
+            // color_space: wgpu::SurfaceColorSpace::Auto,
         };
         self.surface.configure(&self.device, &surface_config);
     }
