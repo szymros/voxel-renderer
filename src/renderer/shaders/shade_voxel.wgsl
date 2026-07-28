@@ -50,20 +50,27 @@ fn shadow_ray(voxel: QueuedVoxel) -> bool {
 }
 
 fn get_voxel(pos: vec3<f32>) -> u32 {
-    let chunk_pos = floor(pos / 16.0);
-    let brick_pos = floor(pos / 4.0) % 4;
-    let voxel_pos = floor(pos) % 4;
+    let chunk_pos = floor(pos / 64.0);
     let chunk_idx = u32(chunk_pos.x + chunk_pos.y * globals.chunk_render_distance + chunk_pos.z * globals.chunk_render_distance * globals.chunk_render_distance);
-    let brick_buffer_offset = map[chunk_idx][0];
-    let voxel_buffer_offset = map[chunk_idx][1];
+    let chunk_pointer = map[chunk_idx];
+    if chunk_pointer == 0 {
+        return 0;
+    }
+    let chunk = chunks[chunk_pointer];
+    let brick_one_pos = floor(pos / 16.0) % 4;
+    let brick_one_idx = u32(brick_one_pos.x + brick_one_pos.y * 4.0 + brick_one_pos.z * 16);
+    let brick_buffer_offset = chunk.offsets[brick_one_idx][0];
+    let voxel_buffer_offset = chunk.offsets[brick_one_idx][1];
     let brick = bricks[brick_buffer_offset];
     if brick.occupancy_mask[0] == 0 && brick.occupancy_mask[1] == 0 {
         return 0;
     }
-    var occupancy = check_occupancy(brick, brick_pos);
+    let brick_two_pos = floor(pos / 4.0) % 4;
+    var occupancy = check_occupancy(brick, brick_two_pos);
     if !occupancy.occupied {
         return 0;
     }
+    let voxel_pos = floor(pos) % 4;
     let voxel_brick = bricks[brick_buffer_offset + 1 + occupancy.offset];
     let voxel_idx = u32(voxel_pos.x + voxel_pos.y * 4.0 + voxel_pos.z * 16.0);
     return u32((voxel_brick.occupancy_mask[voxel_idx / 32] & (u32(1) << u32(voxel_idx & 31))) != 0);
@@ -75,6 +82,8 @@ fn voxel_ao(side: vec2<u32>, corner: u32) -> f32 {
 
 fn calc_ao(voxel: QueuedVoxel) -> f32 {
     let p = floor(voxel.pos.xyz) + voxel.normal.xyz;
+//    let chunk_p = floor(p / 64.0);
+//    let brick_p = 
     let dir1 = voxel.normal.zxy;
     let dir2 = voxel.normal.yzx;
     let sides = vec4<u32>(get_voxel(p + dir1), get_voxel(p + dir2), get_voxel(p - dir1), get_voxel(p - dir2));

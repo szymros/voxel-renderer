@@ -1,8 +1,6 @@
-use crate::{
-    voxel::{
-        brick::{Brick, Voxel, build_bricks},
-        world::WorldCell,
-    },
+use crate::voxel::{
+    brick::{Brick, Voxel, build_bricks},
+    world::WorldCell,
 };
 use std::collections::HashMap;
 
@@ -14,19 +12,22 @@ use noise::{
 
 use crate::{
     model::{PalleteEntry, load_dot_vox_model},
-    voxel::{world::WorldMap, shapes},
+    voxel::{shapes, world::WorldMap},
 };
 use rayon::prelude::*;
 
 pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<PalleteEntry> {
     let dir = dir.normalize();
     let sphere = shapes::sphere(IVec3::new(7, 7, 7), 7, 1);
+    // let (sponza_model, pallete) = load_dot_vox_model("sponza.vox", 16);
+    //println!("sponza size {:?}", sponza_model.size_3d);
     let (model, pallete) = load_dot_vox_model("teapot.vox", 16);
     // world_map.add_model_map_flat(IVec3::new(1, 1, 1), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-1, 1, 1), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-4, 4, 4), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-3, 4, 4), &sphere, 16);
     world_map.add_model_map_sparse(IVec3::new(2, 2, 2), model.voxels);
+    //world_map.add_model_map_sparse(IVec3::new(2, 2, 2), sponza_model.voxels);
     world_map.add_model_map_flat(IVec3::new(0, 0, 0), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(1, -4, 0), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(1, -3, 0), &sphere, 16);

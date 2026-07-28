@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use winit::window::Window;
 
-use crate::renderer::{resources::GpuResources};
+use crate::renderer::resources::GpuResources;
 
 pub struct RenderContext {
     pub window: Arc<Window>,
@@ -25,7 +25,13 @@ impl RenderContext {
         let info = adapter.get_info();
         println!("info {:?}", info);
         let (device, queue) = adapter
-            .request_device(&wgpu::wgt::DeviceDescriptor::default())
+            .request_device(&wgpu::wgt::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 16,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
             .await
             .unwrap();
         println!("device {:?}", device);

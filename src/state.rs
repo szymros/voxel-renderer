@@ -17,8 +17,7 @@ use crate::{
         renderer_context::RenderContext,
         resources::{Binding, BufferHandle, STORAGE_BUFFER_USAGES, TextureBindingType},
         shaders::{
-            BLIT_SHADER, INDIRECT_ARGS_BUILDER,
-            compose_geometry_pass, compose_shade_voxel_pass,
+            BLIT_SHADER, INDIRECT_ARGS_BUILDER, compose_geometry_pass, compose_shade_voxel_pass,
         },
     },
     scene::create_scene,
@@ -111,10 +110,10 @@ impl State {
         render_context
             .queue
             .write_buffer(pallete_buffer, 0, bytemuck::cast_slice(&pallete));
-        world_map.build_buffer_pool_alloc(
-            WORLD_BUFFER_ORIGIN,
-            &render_context.queue,
+        world_map.build_map(
+            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
             &render_context.gpu_resources,
+            &render_context.queue,
         );
 
         render_context.gpu_resources.create_bind_group(
@@ -139,6 +138,11 @@ impl State {
                 Binding::Buffer {
                     binding: 3,
                     handle: pallete_buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: world_map.chunk_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
             ],
@@ -292,7 +296,7 @@ impl State {
             "indirect_prepare_shader",
             vec!["indirect"],
             &render_context.gpu_resources,
-            (1,1,1),
+            (1, 1, 1),
         );
 
         let state = State {
@@ -442,7 +446,7 @@ impl State {
             self.hashmap_shader.compute_indirect(
                 &mut compute_pass,
                 &self.render_context.gpu_resources,
-                self.indirect.clone()
+                self.indirect.clone(),
             );
         }
         {

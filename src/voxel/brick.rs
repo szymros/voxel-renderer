@@ -87,37 +87,3 @@ pub fn build_bricks(
     bricks.extend_from_slice(&child_bricks);
     return brick;
 }
-
-#[cfg(test)]
-mod test {
-    use super::*;
-    pub fn test_tree() {
-        let mut world: HashMap<IVec3, HashMap<IVec3, u32>> = HashMap::new();
-        let mut brick: HashMap<IVec3, u32> = HashMap::new();
-        let mut v = Vec::new();
-        for i in 0..4096 {
-            brick.insert(IVec3::new(i % 4, i / 4, i / 16), 255);
-            if i < 64 {
-                v.push(1);
-            }
-        }
-        let model_size = 16;
-        let mut cell: HashMap<IVec3, u32> = HashMap::new();
-        for (i, voxel) in v.iter().enumerate() {
-            let inner_pos = IVec3::new(
-                i as i32 % model_size,
-                (i as i32 / model_size) % model_size,
-                (i as i32 / (model_size * model_size)) % model_size,
-            );
-            if *voxel > 0 {
-                cell.insert(inner_pos, *voxel);
-            }
-        }
-        world.insert(IVec3::ZERO, brick.clone());
-        // let mut bricks = Vec::new();
-        // let mut voxels = Vec::new();
-        // let root_brick = build_bricks(IVec3::ZERO, &mut bricks, &mut voxels, 4, &cell);
-        // println!("root {:?}", root_brick);
-        // println!("bricks {:?}", bricks);
-    }
-}

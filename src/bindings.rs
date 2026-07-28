@@ -22,9 +22,7 @@ pub struct GlobalsUniform {
 
 impl GlobalsUniform {
     pub fn new(screen_width: u32, screen_height: u32, light_dir: Vec3) -> GlobalsUniform {
-        // let world_buffer_origin = (Vec3::ZERO - (RENDER_DISTANCE) as f32 ).extend(0.0).to_array();
         let world_buffer_origin = WORLD_BUFFER_ORIGIN.as_vec3().extend(0.0).to_array();
-        //(camera.origin.extend(0.0) - (RENDER_DISTANCE * 4) as f32).to_array();
         return GlobalsUniform {
             aspect_ratio: screen_width as f32 / screen_height as f32,
             chunk_render_distance: RENDER_DISTANCE as f32,
