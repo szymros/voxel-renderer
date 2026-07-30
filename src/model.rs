@@ -2,42 +2,17 @@ use std::collections::HashMap;
 
 use glam::{IVec3, UVec3};
 
-pub struct Pallete {
-    entries: Vec<PalleteEntry>,
-}
-
-impl Pallete {
-    pub fn new() -> Pallete {
-        return Pallete {
-            entries: Vec::new(),
-        };
-    }
-
-    pub fn add_atlas_texture(&mut self, tex_coord: [u32; 3], tex_size: [u32; 2]) {
-        self.entries.push(PalleteEntry {
-            tex_coord_or_color: tex_coord,
-            tex_size,
-        })
-    }
-
-    pub fn add_solid_color(&mut self, color: [u32; 3]) {
-        self.entries.push(PalleteEntry {
-            tex_coord_or_color: color,
-            tex_size: [0, 0],
-        });
-    }
-}
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct PalleteEntry {
+pub struct PaletteEntry {
     tex_coord_or_color: [u32; 3], // or color u32 as r8 b8 g8 a8
     tex_size: [u32; 2],           // if this is 0 use the tex cord as color!!
 }
 
-impl PalleteEntry {
-    pub fn new() -> PalleteEntry {
-        return PalleteEntry {
+impl PaletteEntry {
+    pub fn new() -> PaletteEntry {
+        return PaletteEntry {
             tex_coord_or_color: [0, 0, 0],
             tex_size: [0, 0],
         };
@@ -50,10 +25,10 @@ pub struct Model {
     pub size_3d: UVec3,
 }
 
-pub fn load_dot_vox_model(file_path: &str, scale: u32) -> (Model, Vec<PalleteEntry>) {
+pub fn load_dot_vox_model(file_path: &str, scale: u32) -> (Model, Vec<PaletteEntry>) {
     let file_contents = dot_vox::load(file_path).unwrap();
-    let mut pallete: Vec<PalleteEntry> = Vec::new();
-    pallete.push(PalleteEntry {
+    let mut palette: Vec<PaletteEntry> = Vec::new();
+    palette.push(PaletteEntry {
         tex_coord_or_color: [
             (0.1 * 255.0) as u32,
             (0.2 * 255.0) as u32,
@@ -62,11 +37,24 @@ pub fn load_dot_vox_model(file_path: &str, scale: u32) -> (Model, Vec<PalleteEnt
         tex_size: [0, 0],
     });
     for color in file_contents.palette.iter() {
-        pallete.push(PalleteEntry {
+        palette.push(PaletteEntry {
             tex_coord_or_color: [color.r as u32, color.g as u32, color.b as u32],
             tex_size: [0, 0],
         });
     }
+    // println!("num models {:?}", file_contents.models.len());
+    // for model in file_contents.models.iter(){
+    //     println!("model size {:?}", model.size);
+    // }
+    // for material in file_contents.materials.iter(){
+    //     println!("material {:?}", material);
+    // }
+    // for node in file_contents.scenes.iter() {
+    //     println!("node {:?}", node);
+    // }
+    // for layer in file_contents.layers.iter(){
+    //     println!("layer {:?}", layer);
+    // }
     let model = &file_contents.models[0];
 
     // use later to do shit
@@ -85,7 +73,7 @@ pub fn load_dot_vox_model(file_path: &str, scale: u32) -> (Model, Vec<PalleteEnt
             size: max_dim,
             size_3d,
         },
-        pallete,
+        palette,
     );
 }
 

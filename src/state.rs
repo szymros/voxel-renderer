@@ -11,11 +11,13 @@ use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
-    model::PalleteEntry,
+    model::PaletteEntry,
     renderer::{
         pipelines::{ComputePipeline, RenderPipeline},
         renderer_context::RenderContext,
-        resources::{Binding, BufferHandle, STORAGE_BUFFER_USAGES, TextureBindingType},
+        resources::{
+            Binding, BufferHandle, GpuResources, STORAGE_BUFFER_USAGES, TextureBindingType,
+        },
         shaders::{
             BLIT_SHADER, INDIRECT_ARGS_BUILDER, compose_geometry_pass, compose_shade_voxel_pass,
         },
@@ -32,58 +34,95 @@ pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
 
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
-pub struct State {
-    pub window: Arc<Window>,
-    render_context: RenderContext,
-    globals: Globals,
-    camera: Camera,
-    last_updated: Instant,
-    gui: Gui,
-    time_accum: Duration,
-    pub input_state: InputState,
-    camera_controller: CameraController,
-    world: WorldMap,
-    compute: ComputePipeline,
+struct Pipelines {
+    geometry: ComputePipeline,
+    indirect_args_preparation: ComputePipeline,
+    shade_voxel: ComputePipeline,
     blit: RenderPipeline,
-    hashmap_shader: ComputePipeline,
-    indirect_prepare_shader: ComputePipeline,
-    spatial_hash: SpatialHash,
-    indirect: BufferHandle,
-    gbuffer: GBuffer,
 }
 
-impl State {
-    pub async fn new(window: Arc<Window>) -> State {
-        let input_state = InputState::new();
-        let mut render_context = RenderContext::new(window.clone()).await;
-        let gui = Gui::new(window.clone(), &render_context);
-        let camera = Camera::new(
-            Vec3::new(1.5, -3.0, -1.0),
-            &render_context.device,
-            &mut render_context.gpu_resources,
+impl Pipelines {
+    pub fn new(
+        device: &wgpu::Device,
+        gpu_resources: &GpuResources,
+        surface_format: wgpu::TextureFormat,
+        screen_size: (u32, u32),
+    ) -> Pipelines {
+        let geometry = ComputePipeline::new(
+            device,
+            compose_geometry_pass(),
+            "compute",
+            &["globals", "storage", "gbuffer"],
+            &gpu_resources,
+            (screen_size.0 / 8, screen_size.1 / 8, 1),
         );
-        let camera_controller = CameraController::new(camera.clone());
-        let screen_size = window.inner_size();
-        let gbuffer = GBuffer::new(
-            &render_context.device,
-            &mut render_context.gpu_resources,
-            (screen_size.width, screen_size.height),
+        let shade_voxel = ComputePipeline::new(
+            &device,
+            compose_shade_voxel_pass(),
+            "hashmap_shader",
+            &["globals", "storage", "gbuffer"],
+            &gpu_resources,
+            (screen_size.0 / 8, screen_size.1 / 8, 1),
         );
+        let blit = RenderPipeline::new(
+            &device,
+            BLIT_SHADER,
+            "blit",
+            &["blit_bg", "globals"],
+            &gpu_resources,
+            surface_format,
+        );
+        let indirect_args_preparation = ComputePipeline::new(
+            &device,
+            INDIRECT_ARGS_BUILDER,
+            "indirect_prepare_shader",
+            &["indirect_args"],
+            &gpu_resources,
+            (1, 1, 1),
+        );
+        return Pipelines {
+            geometry,
+            indirect_args_preparation,
+            shade_voxel,
+            blit,
+        };
+    }
+}
+
+struct RenderResources {
+    pipelines: Pipelines,
+    gbuffer: GBuffer,
+    spatial_hash: SpatialHash,
+    indirect_args: BufferHandle,
+    globals: Globals,
+}
+
+impl RenderResources {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpu_resources: &mut GpuResources,
+        screen_size: (u32, u32),
+        surface_format: wgpu::TextureFormat,
+        camera_handle: BufferHandle,
+        world_map: &WorldMap,
+        palette_handle: BufferHandle,
+    ) -> RenderResources {
         let globals = Globals::new(
-            screen_size.width,
-            screen_size.height,
+            screen_size.0,
+            screen_size.1,
             Vec3::new(-1.1, -1.1, -1.1),
-            &render_context.device,
-            &mut render_context.gpu_resources,
-            &render_context.queue,
+            device,
+            gpu_resources,
+            queue,
         );
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
+        gpu_resources.create_bind_group(
+            device,
             "globals",
             vec![
                 Binding::Buffer {
                     binding: 0,
-                    handle: camera.buffer_handle.clone(),
+                    handle: camera_handle,
                     buffer_type: wgpu::BufferBindingType::Uniform,
                 },
                 Binding::Buffer {
@@ -93,91 +132,10 @@ impl State {
                 },
             ],
         );
-        let mut world_map =
-            WorldMap::new(&render_context.device, &mut render_context.gpu_resources);
-        let pallete = create_scene(&mut world_map, camera.origin, camera.forward);
-        let pallete_buffer_handle = render_context.gpu_resources.create_buffer(
-            &render_context.device,
-            std::mem::size_of::<PalleteEntry>() as u64 * 500,
-            "pallete_buffer",
-            STORAGE_BUFFER_USAGES,
-        );
-        let pallete_buffer = render_context
-            .gpu_resources
-            .buffers
-            .get(&pallete_buffer_handle)
-            .expect("hanging buffer handle");
-        render_context
-            .queue
-            .write_buffer(pallete_buffer, 0, bytemuck::cast_slice(&pallete));
-        world_map.build_map(
-            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
-            &render_context.gpu_resources,
-            &render_context.queue,
-        );
-
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
-            "storage",
-            vec![
-                Binding::Buffer {
-                    binding: 0,
-                    handle: world_map.map_buffer_handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 1,
-                    handle: world_map.brick_buffer.handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 2,
-                    handle: world_map.voxel_buffer.handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 3,
-                    handle: pallete_buffer_handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 4,
-                    handle: world_map.chunk_buffer.handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-            ],
-        );
-
-        let spatial_hash = SpatialHash::new(
-            &render_context.device,
-            &render_context.queue,
-            &mut render_context.gpu_resources,
-            1920 * 1080 * 4,
-        );
-        let indirect = render_context.gpu_resources.create_buffer(
-            &render_context.device,
-            12,
-            "indirect",
-            STORAGE_BUFFER_USAGES | wgpu::BufferUsages::INDIRECT,
-        );
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
-            "indirect",
-            vec![
-                Binding::Buffer {
-                    binding: 0,
-                    handle: indirect.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
-                },
-                Binding::Buffer {
-                    binding: 1,
-                    handle: spatial_hash.queue_count.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-            ],
-        );
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
+        let gbuffer = GBuffer::new(&device, gpu_resources, (screen_size.0, screen_size.1));
+        let spatial_hash = SpatialHash::new(&device, &queue, gpu_resources, 1920 * 1080 * 4);
+        gpu_resources.create_bind_group(
+            &device,
             "gbuffer",
             vec![
                 Binding::Texture {
@@ -196,7 +154,7 @@ impl State {
                 },
                 Binding::Texture {
                     binding: 2,
-                    handle: gbuffer.depth.texture_view_handle.clone(),
+                    handle: gbuffer.hashmap_idx.texture_view_handle.clone(),
                     format: wgpu::TextureFormat::R32Uint,
                     bind_type: TextureBindingType::Storage,
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
@@ -223,25 +181,8 @@ impl State {
                 },
             ],
         );
-        let compute = ComputePipeline::new(
-            &render_context.device,
-            compose_geometry_pass(),
-            "compute",
-            vec!["globals", "storage", "gbuffer"],
-            &render_context.gpu_resources,
-            (screen_size.width / 8, screen_size.height / 8, 1),
-        );
-        let hashmap_shader = ComputePipeline::new(
-            &render_context.device,
-            compose_shade_voxel_pass(),
-            "hashmap_shader",
-            vec!["globals", "storage", "gbuffer"],
-            &render_context.gpu_resources,
-            (screen_size.width / 8, screen_size.height / 8, 1),
-        );
-
-        render_context.gpu_resources.create_bind_group(
-            &render_context.device,
+        gpu_resources.create_bind_group(
+            &device,
             "blit_bg",
             vec![
                 Binding::Texture {
@@ -260,7 +201,7 @@ impl State {
                 },
                 Binding::Texture {
                     binding: 2,
-                    handle: gbuffer.depth.texture_view_handle.clone(),
+                    handle: gbuffer.hashmap_idx.texture_view_handle.clone(),
                     format: wgpu::TextureFormat::R32Uint,
                     bind_type: TextureBindingType::Texture,
                     sample_type: wgpu::TextureSampleType::Uint,
@@ -282,41 +223,137 @@ impl State {
                 },
             ],
         );
-        let blit = RenderPipeline::new(
-            &render_context.device,
-            BLIT_SHADER,
-            "blit",
-            vec!["blit_bg", "globals"],
-            &render_context.gpu_resources,
-            render_context.surface_format,
+        let indirect_args = gpu_resources.create_buffer(
+            device,
+            12,
+            "indirect",
+            STORAGE_BUFFER_USAGES | wgpu::BufferUsages::INDIRECT,
         );
-        let indirect_prepare_shader = ComputePipeline::new(
+        gpu_resources.create_bind_group(
+            device,
+            "indirect_args",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: indirect_args.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: spatial_hash.queue_count.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+            ],
+        );
+        gpu_resources.create_bind_group(
+            device,
+            "storage",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: world_map.map_buffer_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: world_map.brick_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 2,
+                    handle: world_map.voxel_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: palette_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: world_map.chunk_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+            ],
+        );
+        let pipelines = Pipelines::new(device, gpu_resources, surface_format, screen_size);
+        return RenderResources {
+            pipelines,
+            gbuffer,
+            spatial_hash,
+            indirect_args,
+            globals,
+        };
+    }
+}
+
+pub struct State {
+    pub window: Arc<Window>,
+    pub input_state: InputState,
+    render_context: RenderContext,
+    camera: Camera,
+    last_updated: Instant,
+    gui: Gui,
+    time_accum: Duration,
+    camera_controller: CameraController,
+    world: WorldMap,
+    render_resources: RenderResources,
+}
+
+impl State {
+    pub async fn new(window: Arc<Window>) -> State {
+        let input_state = InputState::new();
+        let mut render_context = RenderContext::new(window.clone()).await;
+        let gui = Gui::new(window.clone(), &render_context);
+        let camera = Camera::new(
+            Vec3::new(1.5, -3.0, -1.0),
             &render_context.device,
-            INDIRECT_ARGS_BUILDER,
-            "indirect_prepare_shader",
-            vec!["indirect"],
+            &mut render_context.gpu_resources,
+        );
+        let camera_controller = CameraController::new(camera.clone());
+        let screen_size = window.inner_size();
+        let mut world_map =
+            WorldMap::new(&render_context.device, &mut render_context.gpu_resources);
+        let palette = create_scene(&mut world_map, camera.origin, camera.forward);
+        let palette_buffer_handle = render_context.gpu_resources.create_buffer(
+            &render_context.device,
+            std::mem::size_of::<PaletteEntry>() as u64 * 500,
+            "palette_buffer",
+            STORAGE_BUFFER_USAGES,
+        );
+        render_context.gpu_resources.write_buffer(
+            &render_context.queue,
+            &palette_buffer_handle,
+            bytemuck::cast_slice(&palette),
+        );
+        world_map.build_map(
+            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
             &render_context.gpu_resources,
-            (1, 1, 1),
+            &render_context.queue,
+        );
+
+        let render_resources = RenderResources::new(
+            &render_context.device,
+            &render_context.queue,
+            &mut render_context.gpu_resources,
+            screen_size.into(),
+            render_context.surface_format,
+            camera.buffer_handle.clone(),
+            &world_map,
+            palette_buffer_handle,
         );
 
         let state = State {
             camera,
             window,
             render_context,
-            globals,
             last_updated: Instant::now(),
             gui,
             time_accum: Duration::ZERO,
             input_state,
             camera_controller,
             world: world_map,
-            compute,
-            blit,
-            hashmap_shader,
-            spatial_hash,
-            indirect_prepare_shader,
-            indirect,
-            gbuffer,
+            render_resources,
         };
         return state;
     }
@@ -398,56 +435,35 @@ impl State {
             .render_context
             .device
             .create_command_encoder(&Default::default());
-        self.spatial_hash
+        self.render_resources
+            .spatial_hash
             .clear(&mut encoder, &mut self.render_context.gpu_resources);
-        let texture = self
-            .render_context
-            .gpu_resources
-            .textures
-            .get(&self.gbuffer.depth.texture_handle)
-            .expect("");
-        let width = self.window.inner_size().width;
-        let height = self.window.inner_size().height;
-        let clear_size = (width * height * 4) as usize;
-        self.render_context.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &vec![0u8; clear_size],
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * self.window.inner_size().width),
-                rows_per_image: Some(self.window.inner_size().height),
-            },
-            wgpu::Extent3d {
-                width: self.window.inner_size().width,
-                height: self.window.inner_size().height,
-                depth_or_array_layers: 1,
-            },
-        );
         {
             let mut compute_pass = &mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
                 timestamp_writes: None,
             });
-            self.compute.compute(
+            self.render_resources.pipelines.geometry.compute(
                 &mut compute_pass,
-                self.compute.work_groups,
+                self.render_resources.pipelines.geometry.work_groups,
                 &self.render_context.gpu_resources,
             );
-            self.indirect_prepare_shader.compute(
-                &mut compute_pass,
-                (1, 1, 1),
-                &self.render_context.gpu_resources,
-            );
-            self.hashmap_shader.compute_indirect(
-                &mut compute_pass,
-                &self.render_context.gpu_resources,
-                self.indirect.clone(),
-            );
+            self.render_resources
+                .pipelines
+                .indirect_args_preparation
+                .compute(
+                    &mut compute_pass,
+                    (1, 1, 1),
+                    &self.render_context.gpu_resources,
+                );
+            self.render_resources
+                .pipelines
+                .shade_voxel
+                .compute_indirect(
+                    &mut compute_pass,
+                    &self.render_context.gpu_resources,
+                    self.render_resources.indirect_args.clone(),
+                );
         }
         {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -471,7 +487,9 @@ impl State {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            self.blit
+            self.render_resources
+                .pipelines
+                .blit
                 .draw(&mut render_pass, &self.render_context.gpu_resources);
         }
         self.gui.render(

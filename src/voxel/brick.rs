@@ -5,7 +5,7 @@ use glam::{IVec3, Vec3};
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default)]
 pub struct Voxel {
-    pub pallete_index: u32,
+    pub palette_index: u32,
     pub r: u8,
     pub g: u8,
     pub b: u8,
@@ -13,10 +13,10 @@ pub struct Voxel {
 }
 
 impl Voxel {
-    pub fn new(pallete_index: u32, light: u32) -> Voxel {
+    pub fn new(palette_index: u32, light: u32) -> Voxel {
         let l = light.to_le_bytes();
         return Voxel {
-            pallete_index,
+            palette_index,
             r: l[0],
             g: l[1],
             b: l[2],

@@ -40,6 +40,93 @@ pub enum Binding {
     },
 }
 
+pub struct BindGroupBuilder {
+    bindings: Vec<Binding>,
+    next_slot: u32,
+}
+
+impl BindGroupBuilder {
+    pub fn new() -> BindGroupBuilder {
+        return BindGroupBuilder {
+            bindings: Vec::new(),
+            next_slot: 0,
+        };
+    }
+
+    pub fn storage_ro(mut self, buffer_handle: BufferHandle) -> BindGroupBuilder {
+        self.bindings.push(Binding::Buffer {
+            binding: self.next_slot,
+            handle: buffer_handle.clone(),
+            buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+        });
+        self.next_slot += 1;
+        return self;
+    }
+
+    pub fn storage_rw(mut self, buffer_handle: BufferHandle) -> BindGroupBuilder {
+        self.bindings.push(Binding::Buffer {
+            binding: self.next_slot,
+            handle: buffer_handle.clone(),
+            buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+        });
+        self.next_slot += 1;
+        return self;
+    }
+
+    pub fn uniform(mut self, buffer_handle: BufferHandle) -> BindGroupBuilder {
+        self.bindings.push(Binding::Buffer {
+            binding: self.next_slot,
+            handle: buffer_handle,
+            buffer_type: wgpu::BufferBindingType::Uniform,
+        });
+        self.next_slot += 1;
+        return self;
+    }
+
+    pub fn storage_texture(
+        mut self,
+        texture_view_handle: TextureViewHandle,
+        texture_format: wgpu::TextureFormat,
+        sample_type: wgpu::TextureSampleType,
+    ) -> BindGroupBuilder {
+        self.bindings.push(Binding::Texture {
+            binding: self.next_slot,
+            handle: texture_view_handle.clone(),
+            format: texture_format,
+            bind_type: TextureBindingType::Storage,
+            sample_type,
+        });
+        self.next_slot += 1;
+        return self;
+    }
+
+    pub fn texture(
+        mut self,
+        texture_view_handle: TextureViewHandle,
+        texture_format: wgpu::TextureFormat,
+        sample_type: wgpu::TextureSampleType,
+    ) -> BindGroupBuilder {
+        self.bindings.push(Binding::Texture {
+            binding: self.next_slot,
+            handle: texture_view_handle.clone(),
+            format: texture_format,
+            bind_type: TextureBindingType::Texture,
+            sample_type,
+        });
+        self.next_slot += 1;
+        return self;
+    }
+
+    pub fn build(
+        self,
+        device: &wgpu::Device,
+        gpu_resources: &mut GpuResources,
+        name: &'static str,
+    ) {
+        gpu_resources.create_bind_group(device, name, self.bindings);
+    }
+}
+
 pub struct StoredBindGroup {
     pub layout_handle: LayoutHandle,
     pub bindings: Vec<Binding>,
@@ -95,6 +182,13 @@ impl GpuResources {
         queue.write_buffer(buffer, 0, data);
     }
 
+    pub fn get_buffer(&self, buffer_handle: &BufferHandle) -> &wgpu::Buffer {
+        return self
+            .buffers
+            .get(buffer_handle)
+            .expect("dangling buffer handle");
+    }
+
     pub fn create_texture(
         &mut self,
         device: &wgpu::Device,
@@ -147,6 +241,27 @@ impl GpuResources {
             texture_view_handle,
             sampler_handle,
         };
+    }
+
+    pub fn get_texture(&self, texture_handle: &TextureHandle) -> &wgpu::Texture {
+        return self
+            .textures
+            .get(texture_handle)
+            .expect("dangling texture_handle");
+    }
+
+    pub fn get_texture_view(&self, texture_view_handle: &TextureViewHandle) -> &wgpu::TextureView {
+        return self
+            .texture_views
+            .get(texture_view_handle)
+            .expect("dangling texture_view handle");
+    }
+
+    pub fn get_sampler(&self, sampler_handle: &SamplerHandle) -> &wgpu::Sampler {
+        return self
+            .samplers
+            .get(sampler_handle)
+            .expect("dangling sampler handle");
     }
 
     pub fn create_bind_group_layout(

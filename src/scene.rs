@@ -11,17 +11,17 @@ use noise::{
 };
 
 use crate::{
-    model::{PalleteEntry, load_dot_vox_model},
+    model::{PaletteEntry, load_dot_vox_model},
     voxel::{shapes, world::WorldMap},
 };
 use rayon::prelude::*;
 
-pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<PalleteEntry> {
+pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<PaletteEntry> {
     let dir = dir.normalize();
     let sphere = shapes::sphere(IVec3::new(7, 7, 7), 7, 1);
     // let (sponza_model, pallete) = load_dot_vox_model("sponza.vox", 16);
     //println!("sponza size {:?}", sponza_model.size_3d);
-    let (model, pallete) = load_dot_vox_model("teapot.vox", 16);
+    let (model, palette) = load_dot_vox_model("teapot.vox", 16);
     // world_map.add_model_map_flat(IVec3::new(1, 1, 1), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-1, 1, 1), &sphere, 16);
     world_map.add_model_map_flat(IVec3::new(-4, 4, 4), &sphere, 16);
@@ -34,7 +34,7 @@ pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<Pa
     for x in 0..16 {
         for z in 0..16 {
             let noise_brick = noise_map(0, Vec3::new(x as f32, 0.0, z as f32));
-            world_map.add_model_map_sparse(IVec3::new(-8 + x, -4, -8 + z), noise_brick);
+            world_map.add_model_map_sparse(IVec3::new(-7 + x, -4, -7 + z), noise_brick);
         }
     }
     // if let Some(pos) = hit_pos {
@@ -72,7 +72,7 @@ pub fn create_scene(world_map: &mut WorldMap, origin: Vec3, dir: Vec3) -> Vec<Pa
     // for (pos, noise_brick) in noise_bricks.iter() {
     //     world_map.add_model_map_sparse_paraller(*pos, noise_brick.clone());
     // }
-    return pallete;
+    return palette;
 }
 
 pub fn noise_map(seed: u32, offset: Vec3) -> HashMap<IVec3, u32> {

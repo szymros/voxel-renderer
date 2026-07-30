@@ -1,7 +1,3 @@
-use std::collections::HashMap;
-
-use crate::renderer::resources::BufferHandle;
-
 #[derive(Copy, Clone, Debug)]
 pub struct Handle<T> {
     index: u32,

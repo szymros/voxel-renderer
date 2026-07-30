@@ -1,10 +1,8 @@
 use glam::Vec3;
-use wgpu::wgc::device::queue;
 
 use crate::{
     renderer::resources::{
-        BufferHandle, GpuResources, STORAGE_BUFFER_USAGES, SamplerHandle, TextureHandle,
-        TextureResource, TextureViewHandle, UNIFORM_BUFFER_USAGES,
+        BufferHandle, GpuResources, STORAGE_BUFFER_USAGES, TextureResource, UNIFORM_BUFFER_USAGES,
     },
     state::WORLD_BUFFER_ORIGIN,
     voxel::world::RENDER_DISTANCE,
@@ -68,7 +66,7 @@ impl Globals {
 pub struct GBuffer {
     pub albedo: TextureResource,
     pub normals: TextureResource,
-    pub depth: TextureResource,
+    pub hashmap_idx: TextureResource,
 }
 
 impl GBuffer {
@@ -81,11 +79,11 @@ impl GBuffer {
             gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::Rgba8Unorm);
         let normals =
             gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::Rgba8Snorm);
-        let depth = gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::R32Uint);
+        let hashmap_idx = gpu_resources.create_texture(device, screen_size, wgpu::TextureFormat::R32Uint);
         return GBuffer {
             albedo,
             normals,
-            depth,
+            hashmap_idx,
         };
     }
 }

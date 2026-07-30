@@ -11,7 +11,7 @@ impl ComputePipeline {
         device: &wgpu::Device,
         shader_descriptor: wgpu::ShaderModuleDescriptor,
         label: &str,
-        bind_groups: Vec<&'static str>,
+        bind_groups: &[&'static str],
         gpu_resources: &GpuResources,
         work_groups: (u32, u32, u32),
     ) -> ComputePipeline {
@@ -53,7 +53,7 @@ impl ComputePipeline {
         });
         return ComputePipeline {
             pipeline,
-            bind_groups,
+            bind_groups: bind_groups.to_vec(),
             work_groups,
         };
     }
@@ -104,7 +104,7 @@ impl RenderPipeline {
         device: &wgpu::Device,
         shader_descriptor: wgpu::ShaderModuleDescriptor,
         label: &str,
-        bind_groups: Vec<&'static str>,
+        bind_groups: &[&'static str],
         gpu_resources: &GpuResources,
         surface_format: wgpu::TextureFormat,
     ) -> RenderPipeline {
@@ -159,7 +159,7 @@ impl RenderPipeline {
         });
         return RenderPipeline {
             pipeline,
-            bind_groups,
+            bind_groups: bind_groups.to_vec(),
         };
     }
 
