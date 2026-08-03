@@ -1,7 +1,6 @@
 mod camera;
-mod bindings;
 mod gui;
-mod hashmap;
+mod render_resources;
 mod input;
 mod model;
 mod renderer;

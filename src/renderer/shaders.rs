@@ -1,7 +1,5 @@
-use std::{borrow::Cow, collections::HashMap};
-use wgpu::naga;
-pub const COMPUTE_SHADER: wgpu::ShaderModuleDescriptor =
-    wgpu::include_wgsl!("./shaders/compute.wgsl");
+use std::borrow::Cow;
+
 pub const BLIT_SHADER: wgpu::ShaderModuleDescriptor = wgpu::include_wgsl!("./shaders/blit.wgsl");
 pub const INDIRECT_ARGS_BUILDER: wgpu::ShaderModuleDescriptor =
     wgpu::include_wgsl!("./shaders/indirect.wgsl");
@@ -9,7 +7,7 @@ pub const INDIRECT_ARGS_BUILDER: wgpu::ShaderModuleDescriptor =
 pub fn compose_geometry_pass() -> wgpu::ShaderModuleDescriptor<'static> {
     let raymarch = include_str!("./shaders/raymarch.wgsl");
     let hashmap_common = include_str!("./shaders/hashmap_common.wgsl");
-    let compute_shader = include_str!("./shaders/compute.wgsl");
+    let compute_shader = include_str!("./shaders/geometry.wgsl");
     let concated = format!("{}{}{}", raymarch, hashmap_common, compute_shader);
     let shader_module = wgpu::ShaderModuleDescriptor {
         label: Some("compute_shader"),

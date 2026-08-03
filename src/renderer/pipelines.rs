@@ -61,7 +61,6 @@ impl ComputePipeline {
     pub fn compute(
         &mut self,
         compute_pass: &mut wgpu::ComputePass,
-        work_groups: (u32, u32, u32),
         gpu_resources: &GpuResources,
     ) {
         for (idx, bind_group_name) in self.bind_groups.iter().enumerate() {
@@ -72,7 +71,7 @@ impl ComputePipeline {
             compute_pass.set_bind_group(idx as u32, &bind_group.bind_group, &[]);
         }
         compute_pass.set_pipeline(&self.pipeline);
-        compute_pass.dispatch_workgroups(work_groups.0, work_groups.1, work_groups.2);
+        compute_pass.dispatch_workgroups(self.work_groups.0, self.work_groups.1, self.work_groups.2);
     }
 
     pub fn compute_indirect(

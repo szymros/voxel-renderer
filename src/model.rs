@@ -1,116 +1,100 @@
 use std::collections::HashMap;
 
-use glam::{IVec3, UVec3};
-
+use dot_vox::SceneNode;
+use glam::{IVec3, UVec3, Vec3Swizzles};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PaletteEntry {
-    tex_coord_or_color: [u32; 3], // or color u32 as r8 b8 g8 a8
-    tex_size: [u32; 2],           // if this is 0 use the tex cord as color!!
+    color: [f32; 4],
 }
 
 impl PaletteEntry {
     pub fn new() -> PaletteEntry {
         return PaletteEntry {
-            tex_coord_or_color: [0, 0, 0],
-            tex_size: [0, 0],
+            color: [0.0, 0.0, 0.0, 1.0],
         };
     }
 }
 
 pub struct Model {
-    pub voxels: HashMap<IVec3, u32>,
-    pub size: u32,
-    pub size_3d: UVec3,
+    pub voxels: Vec<(IVec3, u32)>,
 }
 
-pub fn load_dot_vox_model(file_path: &str, scale: u32) -> (Model, Vec<PaletteEntry>) {
+pub fn traverse_scene_graph(
+    node_poll: &[SceneNode],
+    node: SceneNode,
+    mut transform: IVec3,
+) -> Vec<(u32, IVec3)> {
+    let mut models: Vec<(u32, IVec3)> = Vec::new();
+    match node {
+        SceneNode::Transform { frames, child, .. } => {
+            let frame = frames.first().unwrap();
+            // if frame.attributes.get("_r").is_some() {
+            // }
+            frame.attributes.get("_t").map(|val: &String| {
+                let parts: Vec<i32> = val.split(" ").map(|v| v.parse::<i32>().unwrap()).collect();
+                transform += IVec3::from_slice(&parts).xzy();
+            });
+            let child = node_poll[child as usize].clone();
+            models.extend_from_slice(&traverse_scene_graph(node_poll, child, transform));
+        }
+        SceneNode::Group { children, .. } => {
+            for child_id in children.iter() {
+                let child = node_poll[*child_id as usize].clone();
+                models.extend_from_slice(&traverse_scene_graph(node_poll, child, transform));
+            }
+        }
+        SceneNode::Shape { models, .. } => {
+            let model = models.first().unwrap();
+            return vec![(model.model_id, transform)];
+        }
+    }
+    return models;
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn load_dot_vox_model(file_path: &str) -> (Vec<(IVec3, u32)>, Vec<PaletteEntry>) {
     let file_contents = dot_vox::load(file_path).unwrap();
     let mut palette: Vec<PaletteEntry> = Vec::new();
     palette.push(PaletteEntry {
-        tex_coord_or_color: [
-            (0.1 * 255.0) as u32,
-            (0.2 * 255.0) as u32,
-            (0.3 * 255.0) as u32,
-        ],
-        tex_size: [0, 0],
+        color: [0.0, 0.0, 0.0, 0.0],
     });
     for color in file_contents.palette.iter() {
         palette.push(PaletteEntry {
-            tex_coord_or_color: [color.r as u32, color.g as u32, color.b as u32],
-            tex_size: [0, 0],
+            color: [
+                srgb_to_linear(color.r as f32 / 255.0),
+                srgb_to_linear(color.g as f32 / 255.0),
+                srgb_to_linear(color.b as f32 / 255.0),
+                1.0,
+            ],
         });
     }
-    // println!("num models {:?}", file_contents.models.len());
-    // for model in file_contents.models.iter(){
-    //     println!("model size {:?}", model.size);
-    // }
-    // for material in file_contents.materials.iter(){
-    //     println!("material {:?}", material);
-    // }
-    // for node in file_contents.scenes.iter() {
-    //     println!("node {:?}", node);
-    // }
-    // for layer in file_contents.layers.iter(){
-    //     println!("layer {:?}", layer);
-    // }
-    let model = &file_contents.models[0];
-
-    // use later to do shit
-    let max_dim = model.size.x.max(model.size.y.max(model.size.z));
-    let mut voxels: HashMap<IVec3, u32> = HashMap::new();
-    for voxel in model.voxels.iter() {
-        voxels.insert(
-            IVec3::new(voxel.x as i32, voxel.z as i32, voxel.y as i32),
-            voxel.i as u32,
-        );
-    }
-    let size_3d = UVec3::new(model.size.x, model.size.z, model.size.y);
-    return (
-        Model {
-            voxels,
-            size: max_dim,
-            size_3d,
-        },
-        palette,
+    let model_id_with_pos = traverse_scene_graph(
+        &file_contents.scenes,
+        file_contents.scenes[0].clone(),
+        IVec3::ZERO,
     );
-}
-
-impl Model {
-    pub fn load_from_dot_vox(file_path: &str, scale: u32) -> Model {
-        let file_contents = dot_vox::load(file_path).unwrap();
-        let model = &file_contents.models[0];
-
-        // use later to do shit
-        let max_dim = model.size.x.max(model.size.y.max(model.size.z));
-        let brick_span = max_dim / scale;
-        let mut voxels: HashMap<IVec3, u32> = HashMap::new();
-        for voxel in model.voxels.iter() {
-            voxels.insert(
-                IVec3::new(voxel.x as i32, voxel.y as i32, voxel.z as i32),
-                255,
-            );
+    let mut voxels: Vec<(IVec3, u32)> = Vec::new();
+    for (model_id, transform) in model_id_with_pos.iter() {
+        let model_ref = &file_contents.models[*model_id as usize];
+        let half = IVec3::new(
+            (model_ref.size.x / 2) as i32,
+            (model_ref.size.z / 2) as i32,
+            (model_ref.size.y / 2) as i32,
+        );
+        for voxel in model_ref.voxels.iter() {
+            let index = file_contents.index_map[voxel.i as usize] as u32;
+            let local = IVec3::new(voxel.x as i32, voxel.z as i32, voxel.y as i32);
+            voxels.push((local - half + *transform, index));
         }
-        let size_3d = (UVec3::new(model.size.x, model.size.y, model.size.z) / scale) + 1;
-        return Model {
-            voxels,
-            size: max_dim,
-            size_3d,
-        };
     }
-
-    pub fn split_into_bricks(&self, scale: u32) -> Vec<HashMap<IVec3, u32>> {
-        let mut parts: Vec<HashMap<IVec3, u32>> = Vec::new();
-        let num_bricks = self.size / scale;
-        for _ in 0..num_bricks {
-            parts.push(HashMap::new());
-        }
-        for (pos, voxel) in &self.voxels {
-            let idx = pos / scale as i32;
-            let inner_pos = pos % scale as i32;
-            // parts[idx as usize].insert(inner_pos, *voxel);
-        }
-        return vec![];
-    }
+    return (voxels, palette);
 }

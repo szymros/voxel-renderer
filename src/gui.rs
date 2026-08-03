@@ -47,11 +47,11 @@ impl Gui {
     ) -> (Vec<ClippedPrimitive>, ScreenDescriptor) {
         let raw_input = self.egui_state.take_egui_input(&window);
         let win_size = window.inner_size();
-        let mut a = 0.0;
+        let mut slider = 0.0;
         self.egui_state.egui_ctx().begin_pass(raw_input);
         egui::Window::new("FPS").show(self.egui_state.egui_ctx(), |ui| {
             ui.label(format!("FPS {:1}", (1.0 / dt).round()));
-            ui.add(egui::Slider::new(&mut a, 0.0..=1.0));
+            ui.add(egui::Slider::new(&mut slider, 0.0..=1.0));
         });
         let full_output = self.egui_state.egui_ctx().end_pass();
         let paint_jobs = self

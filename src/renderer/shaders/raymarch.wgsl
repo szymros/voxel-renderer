@@ -14,15 +14,12 @@ var<storage,read> bricks: array<Brick>;
 
 @group(1)
 @binding(2)
-var<storage,read> voxels: array<array<u32,2>>;
+var<storage,read> voxels: array<u32>;
 
-struct PalleteEntry {
-    color: array<u32,3>,
-    tex_coords: array<u32,2>}
+//struct PalleteEntry {
+//    color: vec4<f32>,
+//}
 
-@group(1)
-@binding(3)
-var<storage,read> pallete: array<PalleteEntry>;
 
 struct Chunk {
     offsets: array<array<u32,2>,64>}
@@ -32,11 +29,10 @@ struct Chunk {
 var<storage,read> chunks: array<Chunk>;
 
 struct HitRecord {
-    color: vec3<f32>,
     pos: vec3<f32>,
     normal: vec3<f32>,
     hit: bool,
-    pallete_index: u32,
+    palette_index: u32,
     t: f32}
 
 fn calc_t(map_pos: vec3<f32>, origin: vec3<f32>, inv_dir: vec3<f32>, step: vec3<f32>) -> f32 {
@@ -109,7 +105,7 @@ fn trace_brick_dda(initial_origin: vec3<f32>, dir: vec3<f32>, step_dir: vec3<f32
         }
         let occupancy = check_occupancy(brick, map_pos);
         if occupancy.occupied {
-            let voxel_brick = bricks[brick_buffer_offset + occupancy.offset];
+            let voxel_brick = bricks[brick_buffer_offset + occupancy.offset + brick.child_offset];
             let i = calc_intersect(map_pos, origin, dir, inv_dir, step_dir);
             let intersect = i.xyz * 4.0;
             t = i.w;
@@ -124,11 +120,10 @@ fn trace_brick_dda(initial_origin: vec3<f32>, dir: vec3<f32>, step_dir: vec3<f32
                     let t_voxel = calc_t(voxel_map_pos, intersect, inv_dir, step_dir);
                     let t_min = ((voxel_map_pos - intersect) + 0.5 - step_dir * 0.5) * inv_dir;
                     t += t_voxel / 4.0;
-                    let voxel = voxels[voxel_buffer_offset + voxel_occupancy.offset];
-                    hit_record.color = vec3<f32>(1.0, 1.0, 1.0);
+                    let voxel = voxels[voxel_buffer_offset + voxel_occupancy.offset + voxel_brick.child_offset];
                     hit_record.hit = true;
                     hit_record.normal = -step_dir * mask + vec3<f32>(0.0);
-                    hit_record.pallete_index = voxel[0];
+                    hit_record.palette_index = voxel;
                     hit_record.pos += voxel_map_pos + map_pos * 4.0;
                     hit_record.t = max(t, 0.0);
                     return hit_record;
@@ -162,7 +157,8 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>, chunk_map_size: f32) -> HitRecor
             continue;
         }
         let chunk = chunks[chunk_pointer];
-        var brick_pos = map_pos % 4;
+        //var brick_pos = map_pos % 4;
+        let brick_pos = vec3<i32>(map_pos + 0.5) % 4;
         let brick_idx = u32(brick_pos.x + brick_pos.y * 4 + brick_pos.z * 16);
         let brick_buffer_offset = chunk.offsets[brick_idx][0];
         let voxel_buffer_offset = chunk.offsets[brick_idx][1];
@@ -186,10 +182,9 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>, chunk_map_size: f32) -> HitRecor
     return hit_record;
 }
 
-
 // this is better but it sucks??????
 //fn trace_map(origin: vec3<f32>, dir: vec3<f32>, map_size: f32) -> HitRecord {
-//    let chunk_origin = origin;
+//    let chunk_origin = origin / 4.0;
 //    var chunk_pos = floor(chunk_origin);
 //    let inv_dir = 1.0 / dir;
 //    let delta_dist = abs(inv_dir);
@@ -198,7 +193,7 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>, chunk_map_size: f32) -> HitRecor
 //    var mask = vec3<f32>(0.0);
 //    var hit_record: HitRecord;
 //
-//    for (var i: i32 = 0; i < 32; i++) {
+//    for (var i: i32 = 0; i < 16; i++) {
 //        if any(chunk_pos >= vec3<f32>(map_size)) || any(chunk_pos < vec3<f32>(0.0)) {
 //            break;
 //        }
@@ -207,7 +202,8 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>, chunk_map_size: f32) -> HitRecor
 //        if chunk_pointer != 0 {
 //            let chunk = chunks[chunk_pointer];
 //            var i = calc_intersect(chunk_pos, chunk_origin, dir, inv_dir, step_dir);
-//            let intersect = i.xyz * 4.0;
+//            var t = i.w * 4.0;
+//            let intersect = clamp(i.xyz * 4.0, vec3<f32>(0.001), vec3<f32>(3.999));
 //            var brick_pos = floor(intersect);
 //            var dda = init_dda(intersect, brick_pos, step_dir, delta_dist);
 //            for (var i: i32 = 0; i < 16; i++) {
@@ -221,7 +217,7 @@ fn trace_map(origin: vec3<f32>, dir: vec3<f32>, chunk_map_size: f32) -> HitRecor
 //                if brick.occupancy_mask[0] != 0 || brick.occupancy_mask[1] != 0 {
 //                    var i = calc_intersect(brick_pos, intersect, dir, inv_dir, step_dir);
 //                    let intersect = i.xyz;
-//                    var t = i.w;
+//                    t = i.w;
 //                    hit_record = trace_brick_dda(intersect, dir, step_dir, delta_dist, inv_dir, brick, brick_buffer_offset + 1, voxel_buffer_offset);
 //                    if hit_record.hit {
 //                        if all(hit_record.normal == vec3<f32>(0.0)) {

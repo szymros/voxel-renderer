@@ -12,7 +12,7 @@ use glam::{IVec3, Vec3};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{HashMap, HashSet};
 
-pub const RENDER_DISTANCE: u32 = 16;
+pub const RENDER_DISTANCE: u32 = 32;
 pub const BRICK_SIZE: u32 = 16;
 
 #[derive(Clone)]
@@ -43,11 +43,21 @@ impl Default for Chunk {
     }
 }
 
+#[repr(C)]
+#[derive(bytemuck::Zeroable, bytemuck::Pod, Clone, Copy)]
+pub struct Light {
+    pos: [f32; 4],
+    color: [f32; 4],
+    intensity: [f32; 4],
+}
+
 pub struct WorldMap {
     pub map_buffer_handle: BufferHandle,
     pub voxel_buffer: PoolAllocBuffer<Voxel>,
     pub brick_buffer: PoolAllocBuffer<Brick>,
     pub chunk_buffer: PoolAllocBuffer<Chunk>,
+    pub lights_buffer: BufferHandle,
+    lights: Vec<Light>,
     dirty_bricks: HashSet<IVec3>,
     map: HashMap<IVec3, u32>,
     map_bricked: HashMap<IVec3, WorldCell>,
@@ -58,7 +68,7 @@ pub struct WorldMap {
 
 impl WorldMap {
     pub fn new(device: &wgpu::Device, resources: &mut GpuResources) -> WorldMap {
-        let brush = shapes::sphere2(IVec3::new(7, 7, 7), 7);
+        let brush = shapes::sphere(IVec3::new(7, 7, 7), 7);
         let voxel_buffer: PoolAllocBuffer<Voxel> =
             PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
         let brick_buffer: PoolAllocBuffer<Brick> =
@@ -70,6 +80,17 @@ impl WorldMap {
             STORAGE_BUFFER_USAGES,
         );
         let chunk_buffer = PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
+        let lights = vec![Light {
+            pos: [0.0; 4],
+            color: [0.0; 4],
+            intensity: [0.0; 4],
+        }];
+        let lights_buffer = resources.create_buffer(
+            device,
+            std::mem::size_of::<Light>() as u64 * 64,
+            "light_buffer",
+            STORAGE_BUFFER_USAGES,
+        );
 
         return WorldMap {
             map: HashMap::new(),
@@ -82,7 +103,34 @@ impl WorldMap {
             chunk_buffer,
             map_buffer_handle,
             brush,
+            lights,
+            lights_buffer,
         };
+    }
+
+    pub fn add_light(
+        &mut self,
+        pos: Vec3,
+        color: Vec3,
+        intensity: f32,
+        gpu_resources: &mut GpuResources,
+        queue: &wgpu::Queue,
+        palette_idx: u32,
+    ) {
+        let light = Light {
+            pos: pos.extend(0.0).to_array(),
+            color: color.extend(1.0).to_array(),
+            intensity: [intensity; 4],
+        };
+        self.lights.push(light);
+        self.lights[0].pos[0] += 1.0;
+        self.map.insert((pos * 16.0).as_ivec3(), palette_idx);
+        self.dirty_bricks.insert(pos.as_ivec3());
+        gpu_resources.write_buffer(
+            queue,
+            &self.lights_buffer,
+            bytemuck::cast_slice(&self.lights),
+        );
     }
 
     fn use_brush(&mut self, pos: IVec3, brush_radius: u32, add: bool) -> HashSet<IVec3> {
@@ -100,26 +148,23 @@ impl WorldMap {
         return to_brick;
     }
 
-    pub fn add_model_map_flat(&mut self, world_pos: IVec3, model: &[u32], model_size: i32) {
+    pub fn add_model(&mut self, world_pos: IVec3, model: Vec<(IVec3, u32)>) {
         let voxel_space_pos = world_pos * BRICK_SIZE as i32;
-
-        for (i, voxel) in model.iter().enumerate() {
-            if *voxel == 0 {
-                continue;
-            }
-
-            let idx = i as i32;
-            let inner_pos = IVec3::new(
-                idx % model_size,
-                (idx / model_size) % model_size,
-                (idx / (model_size * model_size)) % model_size,
-            );
-
-            self.map.insert(voxel_space_pos + inner_pos, *voxel);
+        let mut to_brick: HashSet<IVec3> = HashSet::new();
+        for (pos, voxel) in model.iter() {
+            self.map.insert(voxel_space_pos + pos, *voxel);
+            to_brick.insert((voxel_space_pos + pos) / 16);
         }
-        self.dirty_bricks.insert(world_pos);
+        let updated_cells: Vec<(IVec3, WorldCell)> = to_brick
+            .par_iter()
+            .map(|pos| (pos.clone(), WorldMap::build_cell(&self.map, *pos)))
+            .collect();
+        for (pos, cell) in updated_cells.iter() {
+            self.map_bricked.insert(*pos, cell.clone());
+        }
     }
-    pub fn add_model_map_sparse(&mut self, world_pos: IVec3, model: HashMap<IVec3, u32>) {
+
+    pub fn add_model_async(&mut self, world_pos: IVec3, model: Vec<(IVec3, u32)>) {
         let voxel_space_pos = world_pos * BRICK_SIZE as i32;
         for (pos, voxel) in model.iter() {
             self.map.insert(voxel_space_pos + pos, *voxel);
@@ -136,7 +181,7 @@ impl WorldMap {
         }
     }
 
-    fn dda(&mut self, origin: Vec3, dir: Vec3) -> (IVec3, bool) {
+    pub fn dda(&mut self, origin: Vec3, dir: Vec3) -> (IVec3, bool) {
         let origin = origin * BRICK_SIZE as f32;
         let mut map_pos = origin.floor();
         let step: Vec3 = dir.signum();
@@ -200,7 +245,18 @@ impl WorldMap {
     }
 
     pub fn update(&mut self, queue: &wgpu::Queue, gpu_resources: &mut GpuResources) {
-        let dirty_bricks = self.dirty_bricks.drain().collect::<Vec<IVec3>>();
+        let dirty_bricks = self
+            .dirty_bricks
+            .iter()
+            .take(8)
+            .cloned()
+            .collect::<Vec<IVec3>>();
+
+        self.dirty_bricks = self
+            .dirty_bricks
+            .difference(&HashSet::from_iter(dirty_bricks.iter().cloned()))
+            .cloned()
+            .collect();
         let mut updated_cells: Vec<(IVec3, WorldCell)> = dirty_bricks
             .par_iter()
             .map(|pos| (pos.clone(), WorldMap::build_cell(&self.map, *pos)))

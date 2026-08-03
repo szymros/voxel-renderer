@@ -73,7 +73,6 @@ impl Camera {
         queue: &wgpu::Queue,
         gpu_resources: &GpuResources,
     ) {
-        // self.uniform = CameraUniform::new(self.origin, self.forward, self.up, self.right);
         let buffer = gpu_resources
             .buffers
             .get(&self.buffer_handle)
