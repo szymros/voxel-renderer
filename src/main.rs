@@ -1,8 +1,8 @@
 mod camera;
 mod gui;
-mod render_resources;
 mod input;
 mod model;
+mod render_resources;
 mod renderer;
 mod scene;
 mod state;

@@ -42,13 +42,12 @@ pub struct Camera {
 }
 
 impl Camera {
-    pub fn new(origin: Vec3, device: &wgpu::Device, gpu_resources: &mut GpuResources) -> Camera {
+    pub fn new(origin: Vec3, gpu_resources: &mut GpuResources) -> Camera {
         let forward = Vec3::Z;
         let right = Vec3::Y.cross(forward);
         let up = forward.cross(right);
         let uniform = CameraUniform::new(origin, forward, up, right);
         let buffer_handle = gpu_resources.create_buffer(
-            device,
             std::mem::size_of::<CameraUniform>() as u64,
             "camera_uniform_buffer",
             UNIFORM_BUFFER_USAGES,

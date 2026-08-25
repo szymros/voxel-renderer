@@ -8,7 +8,7 @@ use crate::{
         shapes,
     },
 };
-use glam::{IVec3, Vec3};
+use glam::{IVec3, Vec3, Vec4};
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use std::collections::{HashMap, HashSet};
 
@@ -26,7 +26,10 @@ pub struct WorldCell {
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable, Debug)]
 pub struct Chunk {
+    pub occupancy_mask: u64,
     pub cells: [[u32; 2]; 64],
+    pub light_bins_offset: u32,
+    pub light_count: u32,
 }
 
 #[derive(Clone, Default)]
@@ -38,7 +41,10 @@ pub struct ChunkCell {
 impl Default for Chunk {
     fn default() -> Chunk {
         Chunk {
+            occupancy_mask: 0u64,
             cells: [[0; 2]; 64],
+            light_bins_offset: 0,
+            light_count: 0,
         }
     }
 }
@@ -49,6 +55,7 @@ pub struct Light {
     pos: [f32; 4],
     color: [f32; 4],
     intensity: [f32; 4],
+    // radius: i32,
 }
 
 pub struct WorldMap {
@@ -56,6 +63,7 @@ pub struct WorldMap {
     pub voxel_buffer: PoolAllocBuffer<Voxel>,
     pub brick_buffer: PoolAllocBuffer<Brick>,
     pub chunk_buffer: PoolAllocBuffer<Chunk>,
+    pub light_bins: BufferHandle,
     pub lights_buffer: BufferHandle,
     lights: Vec<Light>,
     dirty_bricks: HashSet<IVec3>,
@@ -67,30 +75,30 @@ pub struct WorldMap {
 }
 
 impl WorldMap {
-    pub fn new(device: &wgpu::Device, resources: &mut GpuResources) -> WorldMap {
+    pub fn new(resources: &mut GpuResources) -> WorldMap {
         let brush = shapes::sphere(IVec3::new(7, 7, 7), 7);
         let voxel_buffer: PoolAllocBuffer<Voxel> =
-            PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
+            PoolAllocBuffer::new(resources, MAX_STORAGE_BUFF_SIZE as u32);
         let brick_buffer: PoolAllocBuffer<Brick> =
-            PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
+            PoolAllocBuffer::new(resources, MAX_STORAGE_BUFF_SIZE as u32);
         let map_buffer_handle = resources.create_buffer(
-            device,
             (RENDER_DISTANCE * RENDER_DISTANCE * RENDER_DISTANCE * 8) as u64,
             "map_buffer",
             STORAGE_BUFFER_USAGES,
         );
-        let chunk_buffer = PoolAllocBuffer::new(device, resources, MAX_STORAGE_BUFF_SIZE as u32);
+        let chunk_buffer = PoolAllocBuffer::new(resources, MAX_STORAGE_BUFF_SIZE as u32);
         let lights = vec![Light {
             pos: [0.0; 4],
             color: [0.0; 4],
             intensity: [0.0; 4],
+            // radius: 0,
         }];
         let lights_buffer = resources.create_buffer(
-            device,
             std::mem::size_of::<Light>() as u64 * 64,
             "light_buffer",
             STORAGE_BUFFER_USAGES,
         );
+        let light_bins = resources.create_buffer(4 * 64, "light_bins", STORAGE_BUFFER_USAGES);
 
         return WorldMap {
             map: HashMap::new(),
@@ -105,6 +113,7 @@ impl WorldMap {
             brush,
             lights,
             lights_buffer,
+            light_bins,
         };
     }
 
@@ -112,25 +121,22 @@ impl WorldMap {
         &mut self,
         pos: Vec3,
         color: Vec3,
+        palette_idx: u32,
         intensity: f32,
         gpu_resources: &mut GpuResources,
-        queue: &wgpu::Queue,
-        palette_idx: u32,
     ) {
         let light = Light {
             pos: pos.extend(0.0).to_array(),
             color: color.extend(1.0).to_array(),
             intensity: [intensity; 4],
+            // radius: 1,
         };
+        let light_palette_idx = palette_idx; //| (1u32 << 31);
         self.lights.push(light);
         self.lights[0].pos[0] += 1.0;
-        self.map.insert((pos * 16.0).as_ivec3(), palette_idx);
+        self.map.insert((pos * 16.0).as_ivec3(), light_palette_idx);
         self.dirty_bricks.insert(pos.as_ivec3());
-        gpu_resources.write_buffer(
-            queue,
-            &self.lights_buffer,
-            bytemuck::cast_slice(&self.lights),
-        );
+        gpu_resources.write_buffer(&self.lights_buffer, bytemuck::cast_slice(&self.lights));
     }
 
     fn use_brush(&mut self, pos: IVec3, brush_radius: u32, add: bool) -> HashSet<IVec3> {
@@ -244,7 +250,10 @@ impl WorldMap {
         self.chunks.insert(chunk_pos, chunk_cell);
     }
 
-    pub fn update(&mut self, queue: &wgpu::Queue, gpu_resources: &mut GpuResources) {
+    pub fn update(&mut self, gpu_resources: &mut GpuResources) {
+        if self.dirty_bricks.len() == 0 {
+            return;
+        }
         let dirty_bricks = self
             .dirty_bricks
             .iter()
@@ -266,11 +275,10 @@ impl WorldMap {
             self.map_bricked.insert(*brick_pos, updated_cell.clone());
             self.set_chunk_slot(brick_pos.clone(), updated_cell.allocated_at.unwrap());
         }
-        self.brick_buffer.flush(queue, gpu_resources);
-        self.voxel_buffer.flush(queue, gpu_resources);
-        self.chunk_buffer.flush(queue, gpu_resources);
+        self.brick_buffer.flush(gpu_resources);
+        self.voxel_buffer.flush(gpu_resources);
+        self.chunk_buffer.flush(gpu_resources);
         gpu_resources.write_buffer(
-            queue,
             &self.map_buffer_handle,
             bytemuck::cast_slice(&self.loaded_map),
         );
@@ -299,7 +307,15 @@ impl WorldMap {
         let mut empty = true;
         let mut chunk = Chunk {
             cells: [[0; 2]; 64],
+            occupancy_mask: 0u64,
+            light_bins_offset: 1,
+            light_count: 1,
         };
+        // for light in self.lights.iter() {
+        //     let to_light = brick_space_chunk_pos.extend(0).as_vec4() - Vec4::from_array(light.pos);
+        //     if to_light.length() > light.radius{
+        //     }
+        // }
         for i in 0..64 {
             let brick_pos = IVec3::new(i % 4, (i / 4) % 4, (i / 16) % 4) + brick_space_chunk_pos;
             if let Some(cell) = self.map_bricked.get_mut(&brick_pos) {
@@ -309,6 +325,7 @@ impl WorldMap {
                 let voxel_idx = self.voxel_buffer.alloc_and_write(&cell.voxels[..]);
                 cell.allocated_at = Some([brick_idx, voxel_idx]);
                 chunk.cells[i as usize] = [brick_idx as u32, voxel_idx as u32];
+                chunk.occupancy_mask |= 1u64 << i;
                 empty = false;
             } else {
                 chunk.cells[i as usize] = [0, 0];
@@ -320,7 +337,7 @@ impl WorldMap {
         return Some(chunk);
     }
 
-    pub fn build_map(&mut self, pos: IVec3, gpu_resources: &GpuResources, queue: &wgpu::Queue) {
+    pub fn build_map(&mut self, pos: IVec3, gpu_resources: &GpuResources) {
         self.brick_buffer.alloc_and_write(&[Brick::default()]);
         self.chunk_buffer.alloc_and_write(&[Chunk::default()]);
         let size = RENDER_DISTANCE as i32;
@@ -342,12 +359,11 @@ impl WorldMap {
             }
         }
         gpu_resources.write_buffer(
-            queue,
             &self.map_buffer_handle,
             &bytemuck::cast_slice(&self.loaded_map),
         );
-        self.brick_buffer.flush(queue, gpu_resources);
-        self.voxel_buffer.flush(queue, gpu_resources);
-        self.chunk_buffer.flush(queue, gpu_resources);
+        self.brick_buffer.flush(gpu_resources);
+        self.voxel_buffer.flush(gpu_resources);
+        self.chunk_buffer.flush(gpu_resources);
     }
 }

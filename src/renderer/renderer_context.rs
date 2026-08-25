@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
+use wgpu::{BackendOptions, Backends, InstanceFlags, MemoryBudgetThresholds};
 use winit::window::Window;
 
 use crate::renderer::resources::GpuResources;
 
 pub struct RenderContext {
     pub window: Arc<Window>,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
+    pub device: Arc<wgpu::Device>,
+    pub queue: Arc<wgpu::Queue>,
     pub surface: wgpu::Surface<'static>,
     pub surface_format: wgpu::TextureFormat,
     pub gpu_resources: GpuResources,
@@ -15,30 +16,45 @@ pub struct RenderContext {
 
 impl RenderContext {
     pub async fn new(window: Arc<Window>) -> RenderContext {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: Backends::VULKAN,
+            flags: InstanceFlags::default(),
+            memory_budget_thresholds: MemoryBudgetThresholds::default(),
+            backend_options: BackendOptions::default(),
+            display: None,
+        });
+        println!("instance {:?}", instance);
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptionsBase::default())
-            .await
-            .unwrap();
-        let info = adapter.get_info();
-        let (device, queue) = adapter
-            .request_device(&wgpu::wgt::DeviceDescriptor {
-                required_limits: wgpu::Limits {
-                    max_storage_buffers_per_shader_stage: 16,
-                    ..Default::default()
-                },
+            .request_adapter(&wgpu::RequestAdapterOptionsBase {
                 ..Default::default()
             })
             .await
             .unwrap();
+        println!("adapter {:?}", adapter);
+        let info = adapter.get_info();
+        println!("info {:?}", info);
+        let (device, queue) = adapter
+            .request_device(&wgpu::wgt::DeviceDescriptor {
+                required_limits: wgpu::Limits {
+                    max_storage_buffers_per_shader_stage: 16,
+                    max_buffer_size: 512 * 1024 * 1024,
+                    ..Default::default()
+                },
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let device_arc = Arc::new(device);
+        let queue_arc = Arc::new(queue);
         let surface = instance.create_surface(window.clone()).unwrap();
         let surface_caps = surface.get_capabilities(&adapter);
         let surface_format = surface_caps.formats[0];
-        let gpu_resources = GpuResources::new();
+        let gpu_resources = GpuResources::new(device_arc.clone(), queue_arc.clone());
         let context = RenderContext {
             window,
-            device,
-            queue,
+            device: device_arc,
+            queue: queue_arc,
             surface,
             surface_format,
             gpu_resources,

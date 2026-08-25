@@ -10,6 +10,7 @@ use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
+    model::PaletteEntry,
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
     scene::create_scene,
@@ -24,6 +25,29 @@ pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
 
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+struct LightColorPalette {
+    red: u32,
+    green: u32,
+    blue: u32,
+}
+impl LightColorPalette {
+    pub fn new(palette: &mut Vec<PaletteEntry>) -> LightColorPalette {
+        let red = palette.len() as u32;
+        palette.push(PaletteEntry {
+            color: [1.0, 0.0, 0.0, 1.0],
+        });
+        let green = palette.len() as u32;
+        palette.push(PaletteEntry {
+            color: [0.0, 1.0, 0.0, 1.0],
+        });
+        let blue = palette.len() as u32;
+        palette.push(PaletteEntry {
+            color: [0.0, 0.0, 1.0, 1.0],
+        });
+        return LightColorPalette { red, green, blue };
+    }
+}
+
 pub struct State {
     pub window: Arc<Window>,
     pub input_state: InputState,
@@ -34,6 +58,7 @@ pub struct State {
     time_accum: Duration,
     camera_controller: CameraController,
     world: WorldMap,
+    light_color_palette: LightColorPalette,
     pub render_resources: RenderResources,
 }
 
@@ -44,37 +69,31 @@ impl State {
         let gui = Gui::new(window.clone(), &render_context);
         let camera = Camera::new(
             Vec3::new(64.0, 64.0, 64.0),
-            &render_context.device,
             &mut render_context.gpu_resources,
         );
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
-        let mut world_map =
-            WorldMap::new(&render_context.device, &mut render_context.gpu_resources);
-        let palette = create_scene(&mut world_map);
+        let mut world_map = WorldMap::new(&mut render_context.gpu_resources);
+        let mut palette = create_scene(&mut world_map);
+        let light_color_palette = LightColorPalette::new(&mut palette);
         world_map.add_light(
             Vec3::new(1.0, -1.0, 0.0),
             Vec3::new(1.0, 0.0, 0.0),
+            light_color_palette.blue,
             8.0,
             &mut render_context.gpu_resources,
-            &render_context.queue,
-            (palette.len() - 1) as u32,
         );
         let palette_buffer_handle = render_context.gpu_resources.create_buffer(
-            &render_context.device,
             16 * palette.len() as u64 + 64,
             "palette_buffer",
             STORAGE_BUFFER_USAGES,
         );
-        render_context.gpu_resources.write_buffer(
-            &render_context.queue,
-            &palette_buffer_handle,
-            bytemuck::cast_slice(&palette),
-        );
+        render_context
+            .gpu_resources
+            .write_buffer(&palette_buffer_handle, bytemuck::cast_slice(&palette));
         world_map.build_map(
             WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
             &render_context.gpu_resources,
-            &render_context.queue,
         );
 
         let render_resources = RenderResources::new(
@@ -99,6 +118,7 @@ impl State {
             camera_controller,
             world: world_map,
             render_resources,
+            light_color_palette,
         };
         return state;
     }
@@ -131,14 +151,12 @@ impl State {
             self.world.add_light(
                 pos.as_vec3() / 16.0,
                 Vec3::new(0.0, 0.0, 1.0),
+                self.light_color_palette.blue,
                 8.0,
                 &mut self.render_context.gpu_resources,
-                &self.render_context.queue,
-                1,
             );
         }
         self.world.update(
-            &self.render_context.queue,
             &mut self.render_context.gpu_resources,
         );
     }
@@ -205,6 +223,10 @@ impl State {
                 label: None,
                 timestamp_writes: None,
             });
+            self.render_resources
+                .pipelines
+                .depth_prepass
+                .compute(&mut compute_pass, &self.render_context.gpu_resources);
             self.render_resources
                 .pipelines
                 .geometry

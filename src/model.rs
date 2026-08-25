@@ -1,24 +1,10 @@
-use std::collections::HashMap;
-
 use dot_vox::SceneNode;
-use glam::{IVec3, UVec3, Vec3Swizzles};
+use glam::{IVec3, Vec3Swizzles};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct PaletteEntry {
-    color: [f32; 4],
-}
-
-impl PaletteEntry {
-    pub fn new() -> PaletteEntry {
-        return PaletteEntry {
-            color: [0.0, 0.0, 0.0, 1.0],
-        };
-    }
-}
-
-pub struct Model {
-    pub voxels: Vec<(IVec3, u32)>,
+    pub color: [f32; 4],
 }
 
 pub fn traverse_scene_graph(
