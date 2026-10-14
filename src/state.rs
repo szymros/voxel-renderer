@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,10 +11,10 @@ use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
-    model::PaletteEntry,
+    model::{PaletteEntry, load_dot_vox_model},
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
-    scene::create_scene,
+    scene::{Scene, create_scene},
     voxel::world::WorldMap,
 };
 
@@ -25,29 +26,6 @@ pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
 
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
-struct LightColorPalette {
-    red: u32,
-    green: u32,
-    blue: u32,
-}
-impl LightColorPalette {
-    pub fn new(palette: &mut Vec<PaletteEntry>) -> LightColorPalette {
-        let red = palette.len() as u32;
-        palette.push(PaletteEntry {
-            color: [1.0, 0.0, 0.0, 1.0],
-        });
-        let green = palette.len() as u32;
-        palette.push(PaletteEntry {
-            color: [0.0, 1.0, 0.0, 1.0],
-        });
-        let blue = palette.len() as u32;
-        palette.push(PaletteEntry {
-            color: [0.0, 0.0, 1.0, 1.0],
-        });
-        return LightColorPalette { red, green, blue };
-    }
-}
-
 pub struct State {
     pub window: Arc<Window>,
     pub input_state: InputState,
@@ -58,8 +36,8 @@ pub struct State {
     time_accum: Duration,
     camera_controller: CameraController,
     world: WorldMap,
-    light_color_palette: LightColorPalette,
     pub render_resources: RenderResources,
+    scene: Scene,
 }
 
 impl State {
@@ -67,22 +45,15 @@ impl State {
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
-        let camera = Camera::new(
-            Vec3::new(64.0, 64.0, 64.0),
-            &mut render_context.gpu_resources,
-        );
+        let camera = Camera::new(Vec3::new(0.0, 0.0, 0.0), &mut render_context.gpu_resources);
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
         let mut world_map = WorldMap::new(&mut render_context.gpu_resources);
-        let mut palette = create_scene(&mut world_map);
-        let light_color_palette = LightColorPalette::new(&mut palette);
-        world_map.add_light(
-            Vec3::new(1.0, -1.0, 0.0),
-            Vec3::new(1.0, 0.0, 0.0),
-            light_color_palette.blue,
-            8.0,
-            &mut render_context.gpu_resources,
+        world_map.build_map(
+            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
+            &render_context.gpu_resources,
         );
+        let (voxels, mut palette) = load_dot_vox_model("sponza.vox");
         let palette_buffer_handle = render_context.gpu_resources.create_buffer(
             16 * palette.len() as u64 + 64,
             "palette_buffer",
@@ -91,20 +62,27 @@ impl State {
         render_context
             .gpu_resources
             .write_buffer(&palette_buffer_handle, bytemuck::cast_slice(&palette));
-        world_map.build_map(
-            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
-            &render_context.gpu_resources,
-        );
+        let mut scene = Scene::new(&mut render_context.gpu_resources);
+        let mut volume = HashMap::new();
+        let mut min = IVec3::MAX;
+        for (pos, vox) in voxels {
+            if pos.cmplt(min).all() {
+                min = pos;
+            }
+            volume.insert(pos, vox);
+        }
+        scene.load_volume(volume, IVec3::splat(4), 16, min);
+        scene.flush(&render_context.gpu_resources);
 
         let render_resources = RenderResources::new(
             &render_context.device,
-            &render_context.queue,
             &mut render_context.gpu_resources,
             screen_size.into(),
             render_context.surface_format,
             camera.buffer_handle.clone(),
             &world_map,
             palette_buffer_handle,
+            &scene,
         );
 
         let state = State {
@@ -118,7 +96,7 @@ impl State {
             camera_controller,
             world: world_map,
             render_resources,
-            light_color_palette,
+            scene,
         };
         return state;
     }
@@ -148,17 +126,15 @@ impl State {
             .contains(&MouseButton::Middle)
         {
             let (pos, _) = self.world.dda(self.camera.origin, self.camera.forward);
-            self.world.add_light(
-                pos.as_vec3() / 16.0,
-                Vec3::new(0.0, 0.0, 1.0),
-                self.light_color_palette.blue,
-                8.0,
-                &mut self.render_context.gpu_resources,
-            );
+            // self.world.add_light(
+            //     pos.as_vec3() / 16.0,
+            //     Vec3::new(0.0, 0.0, 1.0),
+            //     self.light_color_palette.blue,
+            //     8.0,
+            //     &mut self.render_context.gpu_resources,
+            // );
         }
-        self.world.update(
-            &mut self.render_context.gpu_resources,
-        );
+        self.world.update(&mut self.render_context.gpu_resources);
     }
 
     pub fn interpolate(&mut self, time_alpha: f32) {

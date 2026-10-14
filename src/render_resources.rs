@@ -12,6 +12,7 @@ use crate::{
             compose_shade_voxel_pass,
         },
     },
+    scene::Scene,
     state::WORLD_BUFFER_ORIGIN,
     voxel::world::{RENDER_DISTANCE, WorldMap},
 };
@@ -91,13 +92,13 @@ pub struct RenderResources {
 impl RenderResources {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         gpu_resources: &mut GpuResources,
         screen_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         camera_handle: BufferHandle,
         world_map: &WorldMap,
         palette_handle: BufferHandle,
+        scene: &Scene,
     ) -> RenderResources {
         let globals = Globals::new(
             screen_size.0,
@@ -202,17 +203,17 @@ impl RenderResources {
             vec![
                 Binding::Buffer {
                     binding: 0,
-                    handle: world_map.map_buffer_handle.clone(),
+                    handle: scene.map_buffer.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
                     binding: 1,
-                    handle: world_map.brick_buffer.handle.clone(),
+                    handle: scene.brick_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
                     binding: 2,
-                    handle: world_map.voxel_buffer.handle.clone(),
+                    handle: scene.voxel_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
