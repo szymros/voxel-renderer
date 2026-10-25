@@ -98,7 +98,7 @@ fn main(
     }
     let ray_origin = (camera.origin - globals.world_buffer_origin_offset).xyz;
     let trace_start = ray_origin + dir.xyz * depth_t;
-    var hit = trace_map(trace_start, dir.xyz, i32(globals.chunk_render_distance));
+    var hit = trace_map(ray_origin, dir.xyz, i32(globals.chunk_render_distance));
     var idx = 0xFFFFFFFFu;
     if hit.hit {
         idx = hashmap_insert(hit.pos, hit.normal, hit.palette_index);

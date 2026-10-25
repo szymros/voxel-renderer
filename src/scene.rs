@@ -3,28 +3,20 @@ use std::collections::{BTreeSet, HashMap};
 use glam::IVec3;
 
 use crate::{
-    model::{PaletteEntry, load_dot_vox_model},
     renderer::resources::{
         BufferHandle, GpuResources, MAX_STORAGE_BUFF_SIZE, PoolAllocBuffer, STORAGE_BUFFER_USAGES,
     },
     voxel::{
         brick::{Brick, Voxel, build_bricks_pool_alloc},
-        world::{RENDER_DISTANCE, WorldMap},
+        world::RENDER_DISTANCE,
     },
 };
-
-pub fn create_scene(world_map: &mut WorldMap) -> Vec<PaletteEntry> {
-    let (voxels, palette) = load_dot_vox_model("sponza.vox");
-    world_map.add_model(IVec3::new(20, 20, 20), voxels);
-    return palette;
-}
 
 pub struct Scene {
     pub voxel_buffer: PoolAllocBuffer<Voxel>,
     pub brick_buffer: PoolAllocBuffer<Brick>,
     pub map_buffer: BufferHandle,
     map: [u32; (RENDER_DISTANCE * RENDER_DISTANCE * RENDER_DISTANCE) as usize],
-    dirty_bricks: BTreeSet<IVec3>,
 }
 
 impl Scene {
@@ -40,7 +32,6 @@ impl Scene {
             voxel_buffer,
             brick_buffer,
             map: [0xFFFFFFFF; (RENDER_DISTANCE * RENDER_DISTANCE * RENDER_DISTANCE) as usize],
-            dirty_bricks: BTreeSet::new(),
             map_buffer,
         };
     }
@@ -53,8 +44,8 @@ impl Scene {
             16,
             &volume,
         );
+        println!("root {:?}", root);
         let brick_idx = self.brick_buffer.alloc_and_write(&[root]);
-        // let chunk_pos = pos.div_euclid(IVec3::splat(64));
         let chunk_pos = pos;
         let chunk_idx = chunk_pos.x as u32
             + chunk_pos.y as u32 * RENDER_DISTANCE

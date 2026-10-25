@@ -14,7 +14,7 @@ use crate::{
     model::{PaletteEntry, load_dot_vox_model},
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
-    scene::{Scene, create_scene},
+    scene::{Scene},
     voxel::world::WorldMap,
 };
 
@@ -53,19 +53,19 @@ impl State {
             WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
             &render_context.gpu_resources,
         );
-        let (voxels, mut palette) = load_dot_vox_model("sponza.vox");
+        let voxel_volume = load_dot_vox_model("sponza.vox");
         let palette_buffer_handle = render_context.gpu_resources.create_buffer(
-            16 * palette.len() as u64 + 64,
+            16 * voxel_volume.palette.len() as u64 + 64,
             "palette_buffer",
             STORAGE_BUFFER_USAGES,
         );
         render_context
             .gpu_resources
-            .write_buffer(&palette_buffer_handle, bytemuck::cast_slice(&palette));
+            .write_buffer(&palette_buffer_handle, bytemuck::cast_slice(&voxel_volume.palette));
         let mut scene = Scene::new(&mut render_context.gpu_resources);
         let mut volume = HashMap::new();
         let mut min = IVec3::MAX;
-        for (pos, vox) in voxels {
+        for (pos, vox) in voxel_volume.voxels {
             if pos.cmplt(min).all() {
                 min = pos;
             }

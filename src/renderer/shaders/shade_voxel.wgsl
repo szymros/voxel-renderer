@@ -112,28 +112,29 @@ fn get_voxel(pos: vec3<i32>) -> u32 {
     let pos_u = vec3<u32>(pos);
     let chunk_pos = pos_u >> vec3<u32>(6);
     let chunk_idx = chunk_pos.x + chunk_pos.y * render_distance + chunk_pos.z * render_distance * render_distance;
-    let chunk_pointer = map[chunk_idx];
-    if chunk_pointer == 0 {
-        return 0;
-    }
-    let chunk = chunks[chunk_pointer];
-    let brick_one_pos = (pos_u >> vec3<u32>(4)) & vec3<u32>(3);
-    let brick_one_idx = brick_one_pos.x + brick_one_pos.y * 4 + brick_one_pos.z * 16;
-    let brick_buffer_offset = chunk.offsets[brick_one_idx][0];
-    let brick = bricks[brick_buffer_offset];
-    if brick.occupancy_mask[0] == 0 && brick.occupancy_mask[1] == 0 {
-        return 0;
-    }
-    let brick_two_pos = (pos_u >> vec3<u32>(2)) & vec3<u32>(3);
-    let brick_two_idx = brick_two_pos.x + brick_two_pos.y * 4 + brick_two_pos.z * 16;
-    var occupancy = check_occupancy(brick, brick_two_idx);
-    if !occupancy.occupied {
-        return 0;
-    }
-    let voxel_pos = pos_u & vec3<u32>(3);
-    let voxel_brick = bricks[brick_buffer_offset + 1 + occupancy.offset + brick.child_offset];
-    let voxel_idx = voxel_pos.x + voxel_pos.y * 4 + voxel_pos.z * 16;
-    return u32((voxel_brick.occupancy_mask[voxel_idx >> 5u] & (1u << (voxel_idx & 31u))) != 0u);
+//    let chunk_pointer = map[chunk_idx];
+//    if chunk_pointer == 0 {
+//        return 0;
+//    }
+//    let chunk = chunks[chunk_pointer];
+//    let brick_one_pos = (pos_u >> vec3<u32>(4)) & vec3<u32>(3);
+//    let brick_one_idx = brick_one_pos.x + brick_one_pos.y * 4 + brick_one_pos.z * 16;
+//    let brick_buffer_offset = chunk.offsets[brick_one_idx][0];
+//    let brick = bricks[brick_buffer_offset];
+//    if brick.occupancy_mask[0] == 0 && brick.occupancy_mask[1] == 0 {
+//        return 0;
+//    }
+//    let brick_two_pos = (pos_u >> vec3<u32>(2)) & vec3<u32>(3);
+//    let brick_two_idx = brick_two_pos.x + brick_two_pos.y * 4 + brick_two_pos.z * 16;
+//    var occupancy = check_occupancy(brick, brick_two_idx);
+//    if !occupancy.occupied {
+//        return 0;
+//    }
+//    let voxel_pos = pos_u & vec3<u32>(3);
+//    let voxel_brick = bricks[brick_buffer_offset + 1 + occupancy.offset + brick.child_offset];
+//    let voxel_idx = voxel_pos.x + voxel_pos.y * 4 + voxel_pos.z * 16;
+//    return u32((voxel_brick.occupancy_mask[voxel_idx >> 5u] & (1u << (voxel_idx & 31u))) != 0u);
+    return 0;
 }
 
 fn voxel_ao(side: vec2<u32>, corner: u32) -> f32 {
@@ -182,6 +183,6 @@ fn main(
     let albedo = palette[voxel.palette_index];
     let color = albedo.xyz * (ambient_strength * ao + radiance + sun);
     let hdr = color / (color + vec3<f32>(1.0));
-    hashmap_values[voxel.hash_index] = vec4<f32>(hdr, 1.0);
+    hashmap_values[voxel.hash_index] = vec4<f32>(albedo.xyz, 1.0);
 }
 

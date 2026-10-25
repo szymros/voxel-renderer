@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use dot_vox::SceneNode;
 use glam::{IVec3, Vec3Swizzles};
 
@@ -47,7 +49,13 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-pub fn load_dot_vox_model(file_path: &str) -> (Vec<(IVec3, u32)>, Vec<PaletteEntry>) {
+pub struct VoxelVolume {
+   pub voxels: HashMap<IVec3, u32>,
+   pub bbox: (IVec3, IVec3),
+   pub palette: Vec<PaletteEntry>,
+}
+
+pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
     let file_contents = dot_vox::load(file_path).unwrap();
     let mut palette: Vec<PaletteEntry> = Vec::new();
     palette.push(PaletteEntry {
@@ -68,7 +76,9 @@ pub fn load_dot_vox_model(file_path: &str) -> (Vec<(IVec3, u32)>, Vec<PaletteEnt
         file_contents.scenes[0].clone(),
         IVec3::ZERO,
     );
-    let mut voxels: Vec<(IVec3, u32)> = Vec::new();
+    let mut voxels: HashMap<IVec3, u32> = HashMap::new();
+    let mut bbox_min = IVec3::MAX;
+    let mut bbox_max = IVec3::MIN;
     for (model_id, transform) in model_id_with_pos.iter() {
         let model_ref = &file_contents.models[*model_id as usize];
         let half = IVec3::new(
@@ -79,8 +89,16 @@ pub fn load_dot_vox_model(file_path: &str) -> (Vec<(IVec3, u32)>, Vec<PaletteEnt
         for voxel in model_ref.voxels.iter() {
             let index = file_contents.index_map[voxel.i as usize] as u32;
             let local = IVec3::new(voxel.x as i32, voxel.z as i32, voxel.y as i32);
-            voxels.push((local - half + *transform, index));
+            let pos = local - half + *transform;
+            if pos.cmpgt(bbox_max).any() {
+                bbox_max = pos;
+            }
+            voxels.insert(pos, index);
         }
     }
-    return (voxels, palette);
+    return VoxelVolume {
+        voxels: voxels,
+        bbox: (bbox_min, bbox_max),
+        palette,
+    };
 }
