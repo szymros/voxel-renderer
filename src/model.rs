@@ -18,6 +18,7 @@ pub fn traverse_scene_graph(
     match node {
         SceneNode::Transform { frames, child, .. } => {
             let frame = frames.first().unwrap();
+            // handle rotations
             // if frame.attributes.get("_r").is_some() {
             // }
             frame.attributes.get("_t").map(|val: &String| {
@@ -50,9 +51,9 @@ fn srgb_to_linear(c: f32) -> f32 {
 }
 
 pub struct VoxelVolume {
-   pub voxels: HashMap<IVec3, u32>,
-   pub bbox: (IVec3, IVec3),
-   pub palette: Vec<PaletteEntry>,
+    pub voxels: HashMap<IVec3, u32>,
+    pub bbox: (IVec3, IVec3),
+    pub palette: Vec<PaletteEntry>,
 }
 
 pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
@@ -90,8 +91,11 @@ pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
             let index = file_contents.index_map[voxel.i as usize] as u32;
             let local = IVec3::new(voxel.x as i32, voxel.z as i32, voxel.y as i32);
             let pos = local - half + *transform;
-            if pos.cmpgt(bbox_max).any() {
+            if pos.cmpgt(bbox_max).all() {
                 bbox_max = pos;
+            }
+            if pos.cmplt(bbox_min).all() {
+                bbox_min = pos;
             }
             voxels.insert(pos, index);
         }

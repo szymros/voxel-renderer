@@ -25,7 +25,6 @@ var<storage, read> lights: array<Light>;
 @binding(3)
 var<storage,read> palette: array<vec4<f32>>;
 
-
 @group(2) @binding(0)
 var hashmap_idx: texture_storage_2d<r32uint, read_write>;
 
@@ -110,30 +109,27 @@ fn point_light(face_centre: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 fn get_voxel(pos: vec3<i32>) -> u32 {
     let render_distance = u32(globals.chunk_render_distance);
     let pos_u = vec3<u32>(pos);
-    let chunk_pos = pos_u >> vec3<u32>(6);
+    let chunk_pos = pos_u / 64;
     let chunk_idx = chunk_pos.x + chunk_pos.y * render_distance + chunk_pos.z * render_distance * render_distance;
-//    let chunk_pointer = map[chunk_idx];
-//    if chunk_pointer == 0 {
-//        return 0;
-//    }
-//    let chunk = chunks[chunk_pointer];
-//    let brick_one_pos = (pos_u >> vec3<u32>(4)) & vec3<u32>(3);
-//    let brick_one_idx = brick_one_pos.x + brick_one_pos.y * 4 + brick_one_pos.z * 16;
-//    let brick_buffer_offset = chunk.offsets[brick_one_idx][0];
-//    let brick = bricks[brick_buffer_offset];
-//    if brick.occupancy_mask[0] == 0 && brick.occupancy_mask[1] == 0 {
-//        return 0;
-//    }
-//    let brick_two_pos = (pos_u >> vec3<u32>(2)) & vec3<u32>(3);
-//    let brick_two_idx = brick_two_pos.x + brick_two_pos.y * 4 + brick_two_pos.z * 16;
-//    var occupancy = check_occupancy(brick, brick_two_idx);
-//    if !occupancy.occupied {
-//        return 0;
-//    }
-//    let voxel_pos = pos_u & vec3<u32>(3);
-//    let voxel_brick = bricks[brick_buffer_offset + 1 + occupancy.offset + brick.child_offset];
-//    let voxel_idx = voxel_pos.x + voxel_pos.y * 4 + voxel_pos.z * 16;
-//    return u32((voxel_brick.occupancy_mask[voxel_idx >> 5u] & (1u << (voxel_idx & 31u))) != 0u);
+    let chunk_pointer = map[chunk_idx];
+    if chunk_pointer == 0xFFFFFFFF {
+        return 0;
+    }
+    var brick = bricks[chunk_pointer];
+    var scale = 4u;
+    var child_pos = vec3<u32>(pos >> vec3<u32>(scale)) & vec3<u32>(3u);
+    var child_idx = u32(child_pos.x + child_pos.y * 4 + child_pos.z * 16);
+    var occupancy = check_occupancy(brick, child_idx);
+    while brick.is_leaf != 1 && occupancy.occupied {
+        brick = bricks[occupancy.offset + brick.child_offset];
+        scale -= 2;
+        child_pos = vec3<u32>(pos >> vec3<u32>(scale)) & vec3<u32>(3u);
+        child_idx = u32(child_pos.x + child_pos.y * 4 + child_pos.z * 16);
+        occupancy = check_occupancy(brick, child_idx);
+    }
+    if brick.is_leaf == 1 && occupancy.occupied {
+        return 1;
+    }
     return 0;
 }
 
@@ -167,12 +163,6 @@ fn main(
         return;
     }
     let voxel = queue[idx];
-    //    if (voxel.palette_index & 0x80000000u) == 1 {
-    //        let albedo = (palette[voxel.palette_index & 0x7FFFFFFFu]).xyz;
-    //        let hdr = albedo / (albedo + vec3<f32>(1.0));
-    //        hashmap_values[voxel.hash_index] = vec4<f32>(albedo.xyz, 1.0);
-    //        return;
-    //    }
     let face_centre = vec3<f32>(voxel.pos) + 0.5 + voxel.normal * 0.5;
     let sun = directional_light(face_centre, voxel.normal);
     let radiance = point_light(face_centre, voxel.normal);
@@ -183,6 +173,6 @@ fn main(
     let albedo = palette[voxel.palette_index];
     let color = albedo.xyz * (ambient_strength * ao + radiance + sun);
     let hdr = color / (color + vec3<f32>(1.0));
-    hashmap_values[voxel.hash_index] = vec4<f32>(albedo.xyz, 1.0);
+    hashmap_values[voxel.hash_index] = vec4<f32>(hdr.xyz, 1.0);
 }
 

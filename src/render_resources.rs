@@ -103,7 +103,7 @@ impl RenderResources {
         let globals = Globals::new(
             screen_size.0,
             screen_size.1,
-            Vec3::new(0.2, -0.9, 0.3).normalize(),
+            Vec3::new(-0.1, -0.9, -0.2).normalize(),
             gpu_resources,
         );
         gpu_resources.create_bind_group(
@@ -198,6 +198,8 @@ impl RenderResources {
                 },
             ],
         );
+        let brick_buffer = scene.brick_buffer.lock().unwrap();
+        let voxel_buffer = scene.voxel_buffer.lock().unwrap();
         gpu_resources.create_bind_group(
             "geometry",
             vec![
@@ -208,12 +210,12 @@ impl RenderResources {
                 },
                 Binding::Buffer {
                     binding: 1,
-                    handle: scene.brick_buffer.handle.clone(),
+                    handle: brick_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
                     binding: 2,
-                    handle: scene.voxel_buffer.handle.clone(),
+                    handle: voxel_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {

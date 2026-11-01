@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -11,10 +10,10 @@ use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
-    model::{PaletteEntry, load_dot_vox_model},
+    model::load_dot_vox_model,
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
-    scene::{Scene},
+    scene::Scene,
     voxel::world::WorldMap,
 };
 
@@ -45,7 +44,7 @@ impl State {
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
-        let camera = Camera::new(Vec3::new(0.0, 0.0, 0.0), &mut render_context.gpu_resources);
+        let camera = Camera::new(Vec3::new(15.0, 15.0, 15.0), &mut render_context.gpu_resources);
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
         let mut world_map = WorldMap::new(&mut render_context.gpu_resources);
@@ -59,19 +58,12 @@ impl State {
             "palette_buffer",
             STORAGE_BUFFER_USAGES,
         );
-        render_context
-            .gpu_resources
-            .write_buffer(&palette_buffer_handle, bytemuck::cast_slice(&voxel_volume.palette));
+        render_context.gpu_resources.write_buffer(
+            &palette_buffer_handle,
+            bytemuck::cast_slice(&voxel_volume.palette),
+        );
         let mut scene = Scene::new(&mut render_context.gpu_resources);
-        let mut volume = HashMap::new();
-        let mut min = IVec3::MAX;
-        for (pos, vox) in voxel_volume.voxels {
-            if pos.cmplt(min).all() {
-                min = pos;
-            }
-            volume.insert(pos, vox);
-        }
-        scene.load_volume(volume, IVec3::splat(4), 16, min);
+        scene.load_voxel_volume(&voxel_volume, IVec3::splat(4));
         scene.flush(&render_context.gpu_resources);
 
         let render_resources = RenderResources::new(
