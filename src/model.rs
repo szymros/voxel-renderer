@@ -1,7 +1,5 @@
-use std::collections::HashMap;
-
-use dot_vox::SceneNode;
-use glam::{IVec3, Vec3Swizzles};
+use dot_vox::{Rotation, SceneNode};
+use glam::{IVec3, Mat3, Vec3, Vec3Swizzles};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -13,30 +11,33 @@ pub fn traverse_scene_graph(
     node_poll: &[SceneNode],
     node: SceneNode,
     mut transform: IVec3,
-) -> Vec<(u32, IVec3)> {
-    let mut models: Vec<(u32, IVec3)> = Vec::new();
+    mut rotation: Rotation,
+) -> Vec<(u32, IVec3, Rotation)> {
+    let mut models: Vec<(u32, IVec3, Rotation)> = Vec::new();
     match node {
         SceneNode::Transform { frames, child, .. } => {
             let frame = frames.first().unwrap();
-            // handle rotations
-            // if frame.attributes.get("_r").is_some() {
-            // }
-            frame.attributes.get("_t").map(|val: &String| {
+            if let Some(r) = frame.attributes.get("_r") {
+                rotation = rotation * Rotation::from_byte(r.parse().unwrap());
+            }
+            if let Some(val) = frame.attributes.get("_t") {
                 let parts: Vec<i32> = val.split(" ").map(|v| v.parse::<i32>().unwrap()).collect();
-                transform += IVec3::from_slice(&parts).xzy();
-            });
+                transform += IVec3::from_slice(&parts);
+            };
             let child = node_poll[child as usize].clone();
-            models.extend_from_slice(&traverse_scene_graph(node_poll, child, transform));
+            models.extend_from_slice(&traverse_scene_graph(node_poll, child, transform, rotation));
         }
         SceneNode::Group { children, .. } => {
             for child_id in children.iter() {
                 let child = node_poll[*child_id as usize].clone();
-                models.extend_from_slice(&traverse_scene_graph(node_poll, child, transform));
+                models.extend_from_slice(&traverse_scene_graph(
+                    node_poll, child, transform, rotation,
+                ));
             }
         }
         SceneNode::Shape { models, .. } => {
             let model = models.first().unwrap();
-            return vec![(model.model_id, transform)];
+            return vec![(model.model_id, transform, rotation)];
         }
     }
     return models;
@@ -51,7 +52,7 @@ fn srgb_to_linear(c: f32) -> f32 {
 }
 
 pub struct VoxelVolume {
-    pub voxels: HashMap<IVec3, u32>,
+    pub voxels: Vec<(IVec3, u32)>,
     pub bbox: (IVec3, IVec3),
     pub palette: Vec<PaletteEntry>,
 }
@@ -76,32 +77,32 @@ pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
         &file_contents.scenes,
         file_contents.scenes[0].clone(),
         IVec3::ZERO,
+        Rotation::IDENTITY,
     );
-    let mut voxels: HashMap<IVec3, u32> = HashMap::new();
+    let mut voxels: Vec<(IVec3, u32)> = Vec::new();
     let mut bbox_min = IVec3::MAX;
     let mut bbox_max = IVec3::MIN;
-    for (model_id, transform) in model_id_with_pos.iter() {
+    for (model_id, transform, rotation) in model_id_with_pos.iter() {
+        let rot_matrix = Mat3::from_cols_array_2d(&rotation.to_cols_array_2d());
         let model_ref = &file_contents.models[*model_id as usize];
         let half = IVec3::new(
             (model_ref.size.x / 2) as i32,
-            (model_ref.size.z / 2) as i32,
             (model_ref.size.y / 2) as i32,
+            (model_ref.size.z / 2) as i32,
         );
         for voxel in model_ref.voxels.iter() {
             let index = file_contents.index_map[voxel.i as usize] as u32;
-            let local = IVec3::new(voxel.x as i32, voxel.z as i32, voxel.y as i32);
-            let pos = local - half + *transform;
-            if pos.cmpgt(bbox_max).all() {
-                bbox_max = pos;
-            }
-            if pos.cmplt(bbox_min).all() {
-                bbox_min = pos;
-            }
-            voxels.insert(pos, index);
+            let local = (Vec3::new(voxel.x as f32, voxel.y as f32, voxel.z as f32)).as_ivec3();
+            let pos = (rot_matrix * (local - half).as_vec3()).as_ivec3() + *transform;
+
+            bbox_min = bbox_min.min(pos.xzy());
+            bbox_max = bbox_max.max(pos.xzy());
+            voxels.push((pos.xzy(), index));
+            // TODO: think about chunking here before hand
         }
     }
     return VoxelVolume {
-        voxels: voxels,
+        voxels,
         bbox: (bbox_min, bbox_max),
         palette,
     };

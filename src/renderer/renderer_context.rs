@@ -37,7 +37,8 @@ impl RenderContext {
             .request_device(&wgpu::wgt::DeviceDescriptor {
                 required_limits: wgpu::Limits {
                     max_storage_buffers_per_shader_stage: 16,
-                    max_buffer_size: 512 * 1024 * 1024,
+                    max_buffer_size: 1024 * 1024 * 512,
+                    max_storage_buffer_binding_size: 1024 * 1024 * 512,
                     ..Default::default()
                 },
                 memory_hints: wgpu::MemoryHints::MemoryUsage,
@@ -74,6 +75,7 @@ impl RenderContext {
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
             view_formats: vec![self.surface_format.add_srgb_suffix()],
+            color_space: wgpu::SurfaceColorSpace::Srgb,
         };
         self.surface.configure(&self.device, &surface_config);
     }

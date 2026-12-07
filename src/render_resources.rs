@@ -12,9 +12,8 @@ use crate::{
             compose_shade_voxel_pass,
         },
     },
-    scene::Scene,
+    scene::{RENDER_DISTANCE, Scene},
     state::WORLD_BUFFER_ORIGIN,
-    voxel::world::{RENDER_DISTANCE, WorldMap},
 };
 
 pub struct Pipelines {
@@ -96,7 +95,6 @@ impl RenderResources {
         screen_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         camera_handle: BufferHandle,
-        world_map: &WorldMap,
         palette_handle: BufferHandle,
         scene: &Scene,
     ) -> RenderResources {
@@ -198,8 +196,6 @@ impl RenderResources {
                 },
             ],
         );
-        let brick_buffer = scene.brick_buffer.lock().unwrap();
-        let voxel_buffer = scene.voxel_buffer.lock().unwrap();
         gpu_resources.create_bind_group(
             "geometry",
             vec![
@@ -210,27 +206,17 @@ impl RenderResources {
                 },
                 Binding::Buffer {
                     binding: 1,
-                    handle: brick_buffer.handle.clone(),
+                    handle: scene.brick_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
                     binding: 2,
-                    handle: voxel_buffer.handle.clone(),
+                    handle: scene.voxel_buffer.handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
                 Binding::Buffer {
                     binding: 3,
                     handle: palette_handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 4,
-                    handle: world_map.chunk_buffer.handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 5,
-                    handle: world_map.lights_buffer.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
             ],
@@ -285,7 +271,7 @@ impl Globals {
             UNIFORM_BUFFER_USAGES,
         );
         let uniform = GlobalsUniform::new(screen_width, screen_height, light_dir);
-        gpu_resources.write_buffer(&buffer_handle, bytemuck::cast_slice(&[uniform]));
+        gpu_resources.write_buffer(&buffer_handle, bytemuck::cast_slice(&[uniform]), 0);
         return Globals {
             uniform,
             buffer_handle,
@@ -335,6 +321,7 @@ impl Gbuffer {
         gpu_resources.write_buffer(
             &gbuffer_params_handle,
             bytemuck::cast_slice(&[gbuffer_params]),
+            0,
         );
         let voxel_queue =
             gpu_resources.create_buffer(hashmap_size as u64 * 16, "queue", STORAGE_BUFFER_USAGES);

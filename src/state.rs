@@ -14,7 +14,6 @@ use crate::{
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
     scene::Scene,
-    voxel::world::WorldMap,
 };
 
 pub const WORLD_BUFFER_ORIGIN: IVec3 = IVec3 {
@@ -34,7 +33,6 @@ pub struct State {
     gui: Gui,
     time_accum: Duration,
     camera_controller: CameraController,
-    world: WorldMap,
     pub render_resources: RenderResources,
     scene: Scene,
 }
@@ -44,14 +42,12 @@ impl State {
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
-        let camera = Camera::new(Vec3::new(15.0, 15.0, 15.0), &mut render_context.gpu_resources);
+        let camera = Camera::new(
+            Vec3::new(15.0, 15.0, 15.0),
+            &mut render_context.gpu_resources,
+        );
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
-        let mut world_map = WorldMap::new(&mut render_context.gpu_resources);
-        world_map.build_map(
-            WORLD_BUFFER_ORIGIN.div_euclid(IVec3::splat(4)),
-            &render_context.gpu_resources,
-        );
         let voxel_volume = load_dot_vox_model("sponza.vox");
         let palette_buffer_handle = render_context.gpu_resources.create_buffer(
             16 * voxel_volume.palette.len() as u64 + 64,
@@ -61,9 +57,10 @@ impl State {
         render_context.gpu_resources.write_buffer(
             &palette_buffer_handle,
             bytemuck::cast_slice(&voxel_volume.palette),
+            0,
         );
         let mut scene = Scene::new(&mut render_context.gpu_resources);
-        scene.load_voxel_volume(&voxel_volume, IVec3::splat(4));
+        scene.load_voxel_volume(&voxel_volume, voxel_volume.bbox.0.abs() + 64);
         scene.flush(&render_context.gpu_resources);
 
         let render_resources = RenderResources::new(
@@ -72,7 +69,6 @@ impl State {
             screen_size.into(),
             render_context.surface_format,
             camera.buffer_handle.clone(),
-            &world_map,
             palette_buffer_handle,
             &scene,
         );
@@ -86,7 +82,6 @@ impl State {
             time_accum: Duration::ZERO,
             input_state,
             camera_controller,
-            world: world_map,
             render_resources,
             scene,
         };
@@ -104,29 +99,15 @@ impl State {
             &self.render_context.queue,
             &self.render_context.gpu_resources,
         );
-        if self.input_state.mouse_buttons.contains(&MouseButton::Left) {
-            self.world
-                .cast_ray(self.camera.origin, self.camera.forward, true);
-        }
         if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
-            self.world
-                .cast_ray(self.camera.origin, self.camera.forward, false);
+            self.scene
+                .raycast_edit(&self.camera, true, &self.render_context.gpu_resources);
         }
-        if self
-            .input_state
-            .mouse_buttons
-            .contains(&MouseButton::Middle)
-        {
-            let (pos, _) = self.world.dda(self.camera.origin, self.camera.forward);
-            // self.world.add_light(
-            //     pos.as_vec3() / 16.0,
-            //     Vec3::new(0.0, 0.0, 1.0),
-            //     self.light_color_palette.blue,
-            //     8.0,
-            //     &mut self.render_context.gpu_resources,
-            // );
+        if self.input_state.mouse_buttons.contains(&MouseButton::Left) {
+            self.scene
+                .raycast_edit(&self.camera, false, &self.render_context.gpu_resources);
         }
-        self.world.update(&mut self.render_context.gpu_resources);
+        self.scene.update(&self.render_context.gpu_resources);
     }
 
     pub fn interpolate(&mut self, time_alpha: f32) {
@@ -248,6 +229,6 @@ impl State {
         );
         self.render_context.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
-        surface_texture.present();
+        self.render_context.queue.present(surface_texture);
     }
 }

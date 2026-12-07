@@ -107,9 +107,9 @@ impl CameraController {
     pub fn new(camera: Camera) -> CameraController {
         return CameraController {
             previous_state: camera,
-            acceleration: 50.0,
+            acceleration: 80.0,
             deacceleration: 20.0,
-            max_speed: 4.0,
+            max_speed: 8.0,
             mouse_senitivity: 0.005,
         };
     }

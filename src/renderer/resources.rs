@@ -9,7 +9,7 @@ pub const UNIFORM_BUFFER_USAGES: wgpu::BufferUsages =
 pub const STORAGE_BUFFER_USAGES: wgpu::BufferUsages =
     wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST);
 
-pub const MAX_STORAGE_BUFF_SIZE: u64 = 134217728;
+pub const MAX_STORAGE_BUFF_SIZE: u64 = 1024 * 1024 * 512;
 
 pub type BufferHandle = Handle<wgpu::Buffer>;
 pub type TextureViewHandle = Handle<wgpu::TextureView>;
@@ -94,9 +94,9 @@ impl GpuResources {
         return handle;
     }
 
-    pub fn write_buffer(&self, handle: &BufferHandle, data: &[u8]) {
+    pub fn write_buffer(&self, handle: &BufferHandle, data: &[u8], offset: u64) {
         let buffer = self.buffers.get(handle).expect("dangling buffer handle");
-        self.queue.write_buffer(buffer, 0, data);
+        self.queue.write_buffer(buffer, offset, data);
     }
 
     pub fn get_buffer(&self, buffer_handle: &BufferHandle) -> &wgpu::Buffer {
@@ -315,7 +315,7 @@ pub struct PoolAllocBuffer<T> {
     free_slots: HashMap<u32, Vec<u32>>,
     current_cap: u32,
     max_cap: u32,
-    staged: HashSet<u32>,
+    staged: HashSet<(u32, u32)>,
     pub handle: BufferHandle,
 }
 
@@ -343,23 +343,24 @@ impl<T: bytemuck::Pod + bytemuck::Zeroable + Clone + Copy + Default> PoolAllocBu
             .get_mut(&rounded_space)
             .and_then(|v| v.pop())
         {
-            self.staged.insert(idx);
+            self.staged.insert((idx, rounded_space));
             return idx;
         }
         let idx = self.current_cap as u32;
         self.current_cap += rounded_space + 1;
         self.data.resize(self.current_cap as usize, T::default());
+        self.staged.insert((idx, rounded_space));
         return idx;
     }
 
     pub fn alloc_and_write(&mut self, data: &[T]) -> u32 {
         let idx = self.alloc(data.len() as u32);
-        self.data[idx as usize..idx as usize + data.len()].copy_from_slice(data);
+        self.write(idx, data);
         return idx;
     }
 
-    pub fn ensure_enough_cap() {
-        todo!();
+    pub fn write(&mut self, idx: u32, data: &[T]) {
+        self.data[idx as usize..idx as usize + data.len()].copy_from_slice(data);
     }
 
     pub fn free(&mut self, idx: u32, space: u32) {
@@ -370,11 +371,21 @@ impl<T: bytemuck::Pod + bytemuck::Zeroable + Clone + Copy + Default> PoolAllocBu
             .or_insert(vec![idx]);
     }
 
-    pub fn flush(&mut self,  gpu_resources: &GpuResources) {
-        if self.current_cap > self.max_cap {
-            // throw oom
-            return;
+    pub fn flush_staged(&mut self, gpu_resources: &GpuResources) {
+        for (idx, space) in self.staged.iter() {
+            gpu_resources.write_buffer(
+                &self.handle,
+                bytemuck::cast_slice(&self.data[*idx as usize..(idx + space) as usize]),
+                std::mem::size_of::<T>() as u64 * (*idx as u64),
+            );
         }
-        gpu_resources.write_buffer(&self.handle, bytemuck::cast_slice(&self.data));
+        self.staged.clear();
+    }
+
+    pub fn flush(&mut self, gpu_resources: &GpuResources) {
+        if self.current_cap > self.max_cap {
+            panic!("OOM");
+        }
+        gpu_resources.write_buffer(&self.handle, bytemuck::cast_slice(&self.data), 0);
     }
 }
