@@ -16,14 +16,31 @@ struct Light {
     pos: vec4<f32>,
     color: vec4<f32>,
     intensity: f32,
-}
+    radius: f32}
 
 @group(1) @binding(5)
 var<storage, read> lights: array<Light>;
 
+@group(1) @binding(6)
+var<storage, read> light_bins: array<vec2<u32>>;
+
+@group(1) @binding(7)
+var<storage, read> light_indices: array<u32>;
+
 @group(1)
 @binding(3)
 var<storage,read> palette: array<vec4<f32>>;
+
+struct Material {
+    palette_offset: u32,
+    ambient: f32,
+    diffuse: f32,
+    specular: f32,
+}
+
+@group(1)
+@binding(4)
+var<storage,read> materials: array<Material>;
 
 @group(2) @binding(0)
 var hashmap_idx: texture_storage_2d<r32uint, read_write>;
@@ -79,29 +96,39 @@ fn directional_light(face_centre: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
 }
 
 fn point_light(face_centre: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
-    let num_lights = u32(lights[0].pos.x);
     var radiance = vec3<f32>(0.0);
-    for (var i = 1u; i < num_lights + 1; i++) {
-        let light = lights[i];
-        let light_pos = light.pos.xyz - globals.world_buffer_origin_offset.xyz;
-        let to_light = ((light_pos) - face_centre / 16.0);
-        let light_dir = normalize(to_light);
-        let d = dot(normal, light_dir);
-        if d <= 0.0 {
-            continue;
+    let bin_pos = vec3<i32>(face_centre) / 128;
+    let bin_count = (globals.chunk_render_distance * 64) / 128;
+    let bin_idx = bin_pos.x + bin_pos.y * bin_count + bin_pos.z * bin_count * bin_count;
+    let bin = light_bins[bin_idx];
+    if bin[1] != 0 {
+        for (var i = 0u; i < bin[1]; i++) {
+            let light_idx = light_indices[i + bin[0]];
+            let light = lights[light_idx];
+            let light_pos = light.pos.xyz;
+            let to_light = ((light_pos) - face_centre / 16.0);
+            let light_dir = normalize(to_light);
+            let d = dot(normal, light_dir);
+            if d <= 0.0 {
+                continue;
+            }
+            let dist = length(to_light) + 1.0 / 16.0;
+            if dist > light.radius {
+                continue;
+            }
+            let offset_pos = one_dda_step(face_centre, light_dir);
+            let hit = trace_map(
+                offset_pos / 16.0,
+                light_dir,
+                i32(globals.chunk_render_distance)
+            );
+            let hit_light = all(hit.pos == vec3<i32>(floor(light.pos.xyz * 16.0)));
+            if !(hit.hit && hit.t < dist && !hit_light) {
+                let dist2 = dist * dist;
+                let attenuation = max(min(1.0 - pow((dist / light.radius), 4), 1), 0) / dist2;
+                radiance += light.color.xyz * light.intensity * attenuation * d;
+            };
         }
-        let dist = length(to_light) + 1.0 / 16.0;
-        let offset_pos = one_dda_step(face_centre, light_dir);
-        let hit = trace_map(
-            offset_pos / 16.0,
-            light_dir,
-            i32(globals.chunk_render_distance)
-        );
-        let hit_light = all(hit.pos == vec3<i32>(floor(light.pos.xyz * 16.0)));
-        if !(hit.hit && hit.t < dist && !hit_light) {
-            let attenuation = 1.0 / (1.0 + 0.09 * dist + 0.032 * (dist * dist));
-            radiance += light.color.xyz * light.intensity * attenuation * d;
-        };
     }
     return radiance;
 }
@@ -170,8 +197,11 @@ fn main(
     let ao_strength = 0.5;
     let ambient_strength = 0.2;
     ao = mix(1.0, ao, ao_strength);
-    let albedo = palette[voxel.palette_index];
-    let color = albedo.xyz * (ambient_strength * ao + radiance + sun);
+    let material_id = (voxel.palette_index >> 8) & 0xFFFF;
+    let pallete_index = voxel.palette_index & 0xFFFF;
+    let material = materials[material_id];
+    let albedo = palette[material.palette_offset + pallete_index];
+    let color = albedo.xyz * (ambient_strength * ao + sun + radiance);
     let hdr = color / (color + vec3<f32>(1.0));
     hashmap_values[voxel.hash_index] = vec4<f32>(hdr.xyz, 1.0);
 }

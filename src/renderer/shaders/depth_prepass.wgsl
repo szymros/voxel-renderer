@@ -33,7 +33,7 @@ fn main(
     var screen_pos = uv * 2.0 - 1.0;
     screen_pos.x *= f32(target_size.x) / f32(target_size.y);
     let dir = normalize(camera.forward + camera.up * screen_pos.y + camera.right * screen_pos.x);
-    let ray_origin = (camera.origin - globals.world_buffer_origin_offset).xyz;
+    let ray_origin = (camera.origin).xyz;
     var hit = trace_map(ray_origin, dir.xyz, i32(globals.chunk_render_distance));
     if hit.hit {
         textureStore(depth_texture, vec2<u32>(id.xy), vec4<f32>(hit.t));

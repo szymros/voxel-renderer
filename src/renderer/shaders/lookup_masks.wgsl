@@ -1,3 +1,5 @@
+//    let octatnt_pos = select(vec3<u32>(0), vec3<u32>(1, 2, 4), step_dir >= vec3<i32>(0));
+//    let octant_idx = (octatnt_pos.x + octatnt_pos.y + octatnt_pos.z) * 64;
 const OCC_MASKS_LUT = array<array<u32,2>,512>(
     array<u32,2>(1, 0),
     array<u32,2>(3, 0),

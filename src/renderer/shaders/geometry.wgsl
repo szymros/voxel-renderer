@@ -96,7 +96,7 @@ fn main(
             depth_t = min(depth_t, textureLoad(depth_tex, vec2<u32>(offset)).x);
         }
     }
-    let ray_origin = (camera.origin - globals.world_buffer_origin_offset).xyz;
+    let ray_origin = (camera.origin).xyz;
     let trace_start = ray_origin + dir.xyz * depth_t;
     var hit = trace_map(ray_origin, dir.xyz, i32(globals.chunk_render_distance));
     var idx = 0xFFFFFFFFu;

@@ -10,7 +10,7 @@ use crate::{
     camera::{Camera, CameraController},
     gui::Gui,
     input::InputState,
-    model::load_dot_vox_model,
+    model::{Material, PaletteEntry, load_dot_vox_model},
     render_resources::RenderResources,
     renderer::{renderer_context::RenderContext, resources::STORAGE_BUFFER_USAGES},
     scene::Scene,
@@ -39,6 +39,7 @@ pub struct State {
 
 impl State {
     pub async fn new(window: Arc<Window>) -> State {
+        let model_path = std::env::args().nth(1).expect("no model path given");
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
@@ -48,15 +49,45 @@ impl State {
         );
         let camera_controller = CameraController::new(camera.clone());
         let screen_size = window.inner_size();
-        let voxel_volume = load_dot_vox_model("sponza.vox");
+        let mut palette = Vec::new();
+        let mut light_palette = vec![PaletteEntry { color: [0.0; 4] }; 256];
+        light_palette[0] = PaletteEntry {
+            color: [1.0, 0.0, 0.0, 1.0],
+        };
+        light_palette[1] = PaletteEntry {
+            color: [1.0, 1.0, 0.0, 1.0],
+        };
+        light_palette[2] = PaletteEntry {
+            color: [1.0, 1.0, 1.0, 1.0],
+        };
+        palette.extend_from_slice(&light_palette);
+        let mut materials = Vec::new();
+        materials.push(Material {
+            palette_offset: 0,
+            ambient: 0.0,
+            diffuse: 0.0,
+            specular: 0.0,
+            emissive: 0.0,
+        });
+        let voxel_volume = load_dot_vox_model(&model_path, &mut materials, &mut palette);
         let palette_buffer_handle = render_context.gpu_resources.create_buffer(
-            16 * voxel_volume.palette.len() as u64 + 64,
+            16 * palette.len() as u64 + 64,
             "palette_buffer",
             STORAGE_BUFFER_USAGES,
         );
         render_context.gpu_resources.write_buffer(
             &palette_buffer_handle,
-            bytemuck::cast_slice(&voxel_volume.palette),
+            bytemuck::cast_slice(&palette),
+            0,
+        );
+        let material_buffer_handle = render_context.gpu_resources.create_buffer(
+            64 * std::mem::size_of::<Material>() as u64,
+            "material_buffer",
+            STORAGE_BUFFER_USAGES,
+        );
+        render_context.gpu_resources.write_buffer(
+            &material_buffer_handle,
+            bytemuck::cast_slice(&materials),
             0,
         );
         let mut scene = Scene::new(&mut render_context.gpu_resources);
@@ -70,6 +101,7 @@ impl State {
             render_context.surface_format,
             camera.buffer_handle.clone(),
             palette_buffer_handle,
+            material_buffer_handle,
             &scene,
         );
 
@@ -106,6 +138,16 @@ impl State {
         if self.input_state.mouse_buttons.contains(&MouseButton::Left) {
             self.scene
                 .raycast_edit(&self.camera, false, &self.render_context.gpu_resources);
+        }
+        if self
+            .input_state
+            .mouse_buttons
+            .contains(&MouseButton::Middle)
+        {
+            self.scene.add_light(
+                self.camera.origin,
+                &self.render_context.gpu_resources,
+            );
         }
         self.scene.update(&self.render_context.gpu_resources);
     }

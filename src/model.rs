@@ -51,20 +51,31 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Material {
+    pub palette_offset: u32,
+    pub ambient: f32,
+    pub diffuse: f32,
+    pub specular: f32,
+    pub emissive: f32,
+}
+
 pub struct VoxelVolume {
     pub voxels: Vec<(IVec3, u32)>,
     pub bbox: (IVec3, IVec3),
-    pub palette: Vec<PaletteEntry>,
+    pub material_id: u32,
 }
 
-pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
+pub fn load_dot_vox_model(
+    file_path: &str,
+    materials: &mut Vec<Material>,
+    palette: &mut Vec<PaletteEntry>,
+) -> VoxelVolume {
     let file_contents = dot_vox::load(file_path).unwrap();
-    let mut palette: Vec<PaletteEntry> = Vec::new();
-    palette.push(PaletteEntry {
-        color: [0.0, 0.0, 0.0, 0.0],
-    });
+    let mut loaded_palette: Vec<PaletteEntry> = Vec::new();
     for color in file_contents.palette.iter() {
-        palette.push(PaletteEntry {
+        loaded_palette.push(PaletteEntry {
             color: [
                 srgb_to_linear(color.r as f32 / 255.0),
                 srgb_to_linear(color.g as f32 / 255.0),
@@ -73,6 +84,18 @@ pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
             ],
         });
     }
+    let palette_offset = palette.len() as u32;
+    palette.push(PaletteEntry { color: [0.0; 4] });
+    palette.extend_from_slice(&loaded_palette);
+    let material = Material {
+        palette_offset,
+        ambient: 1.0,
+        diffuse: 1.0,
+        specular: 1.0,
+        emissive: 0.0,
+    };
+    let material_id = materials.len() as u32;
+    materials.push(material);
     let model_id_with_pos = traverse_scene_graph(
         &file_contents.scenes,
         file_contents.scenes[0].clone(),
@@ -91,19 +114,19 @@ pub fn load_dot_vox_model(file_path: &str) -> VoxelVolume {
             (model_ref.size.z / 2) as i32,
         );
         for voxel in model_ref.voxels.iter() {
-            let index = file_contents.index_map[voxel.i as usize] as u32;
+            let data = material_id << 8 | file_contents.index_map[voxel.i as usize] as u32;
             let local = (Vec3::new(voxel.x as f32, voxel.y as f32, voxel.z as f32)).as_ivec3();
             let pos = (rot_matrix * (local - half).as_vec3()).as_ivec3() + *transform;
 
             bbox_min = bbox_min.min(pos.xzy());
             bbox_max = bbox_max.max(pos.xzy());
-            voxels.push((pos.xzy(), index));
+            voxels.push((pos.xzy(), data));
             // TODO: think about chunking here before hand
         }
     }
     return VoxelVolume {
         voxels,
         bbox: (bbox_min, bbox_max),
-        palette,
+        material_id,
     };
 }

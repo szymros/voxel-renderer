@@ -96,6 +96,7 @@ impl RenderResources {
         surface_format: wgpu::TextureFormat,
         camera_handle: BufferHandle,
         palette_handle: BufferHandle,
+        material_handel: BufferHandle,
         scene: &Scene,
     ) -> RenderResources {
         let globals = Globals::new(
@@ -217,6 +218,26 @@ impl RenderResources {
                 Binding::Buffer {
                     binding: 3,
                     handle: palette_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: material_handel.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: scene.lights.lights_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 6,
+                    handle: scene.lights.light_bin_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
+                Binding::Buffer {
+                    binding: 7,
+                    handle: scene.lights.light_indices_buffer.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
             ],
