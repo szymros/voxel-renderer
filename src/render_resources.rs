@@ -58,7 +58,7 @@ impl Pipelines {
         let shade_voxel = ComputePipeline::new(
             &device,
             compose_shade_voxel_pass(),
-            "hashmap_shader",
+            "shade_voxel",
             &["globals", "geometry", "gbuffer"],
             &gpu_resources,
             (screen_size.0 / 8, screen_size.1 / 8, 1),
@@ -80,7 +80,6 @@ impl Pipelines {
         };
     }
 }
-
 pub struct RenderResources {
     pub pipelines: Pipelines,
     pub gbuffer: Gbuffer,
@@ -175,6 +174,11 @@ impl RenderResources {
                     handle: gbuffer.hashmap_values.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
                 },
+                Binding::Buffer {
+                    binding: 2,
+                    handle: gbuffer.queue.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                },
             ],
         );
         let indirect_args = gpu_resources.create_buffer(
@@ -259,7 +263,8 @@ pub struct GlobalsUniform {
     pub world_buffer_origin: [f32; 4],
     pub aspect_ratio: f32,
     pub chunk_render_distance: i32,
-    pub padding: [u32; 2],
+    pub dt: f32,
+    pub padding: u32,
 }
 
 impl GlobalsUniform {
@@ -269,9 +274,14 @@ impl GlobalsUniform {
             aspect_ratio: screen_width as f32 / screen_height as f32,
             chunk_render_distance: RENDER_DISTANCE as i32,
             world_buffer_origin,
-            padding: [0; 2],
+            padding: 0,
             light_dir: light_dir.extend(0.0).to_array(),
+            dt: 0.0,
         };
+    }
+
+    pub fn update(&mut self, dt: f32) {
+        self.dt = dt;
     }
 }
 pub struct Globals {
@@ -297,6 +307,14 @@ impl Globals {
             uniform,
             buffer_handle,
         };
+    }
+    pub fn update(&mut self, gpu_resources: &GpuResources, dt: f32) {
+        self.uniform.update(dt);
+        gpu_resources.write_buffer(
+            &self.buffer_handle,
+            bytemuck::cast_slice(&[self.uniform]),
+            0,
+        );
     }
 }
 

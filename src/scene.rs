@@ -390,7 +390,7 @@ impl Brush {
                 (i / (side_len * side_len)) % side_len,
             );
             if sd(voxel_pos) <= 0.5 {
-                voxels.push((voxel_pos, 4));
+                voxels.push((voxel_pos, 258));
             }
         }
         return Self::new(voxels, side_len);

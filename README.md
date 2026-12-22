@@ -1,11 +1,12 @@
 # Voxel renderer
-WIP voxel renderer. Needs some optimizations :)
+WIP voxel renderer
 Tech:
 - plain wgpu
 - ray marching 64 trees
 - per face direct lighting and occupancy based AO achieved with help of spatial hashing
+- direct lighting with light binning
+- .vox model loading
 
-Got sponza to render!
 ![Alt Text](./sponza.png)
 
 

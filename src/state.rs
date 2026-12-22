@@ -35,11 +35,14 @@ pub struct State {
     camera_controller: CameraController,
     pub render_resources: RenderResources,
     scene: Scene,
+    render_gui: bool,
 }
 
 impl State {
     pub async fn new(window: Arc<Window>) -> State {
-        let model_path = std::env::args().nth(1).expect("no model path given");
+        let model_path = std::env::args()
+            .nth(1)
+            .unwrap_or("cornell_box.vox".to_string());
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
@@ -116,6 +119,7 @@ impl State {
             camera_controller,
             render_resources,
             scene,
+            render_gui: false,
         };
         return state;
     }
@@ -144,10 +148,15 @@ impl State {
             .mouse_buttons
             .contains(&MouseButton::Middle)
         {
-            self.scene.add_light(
-                self.camera.origin,
-                &self.render_context.gpu_resources,
-            );
+            self.scene
+                .add_light(self.camera.origin, &self.render_context.gpu_resources);
+        }
+        if self
+            .input_state
+            .pressed
+            .contains(&winit::keyboard::KeyCode::Tab)
+        {
+            self.render_gui = !self.render_gui;
         }
         self.scene.update(&self.render_context.gpu_resources);
     }
@@ -163,6 +172,11 @@ impl State {
 
     pub fn update(&mut self) {
         let mut delta = self.last_updated.elapsed();
+        self.render_resources
+            .globals
+            .update(&self.render_context.gpu_resources, delta.as_secs_f32());
+        self.gui.gui_state.num_bricks = self.scene.brick_buffer.data.len() as u64;
+        self.gui.gui_state.num_voxels = self.scene.voxel_buffer.data.len() as u64;
         self.last_updated = Instant::now();
         if delta > Duration::from_millis(250) {
             delta = Duration::from_millis(250);
@@ -262,13 +276,15 @@ impl State {
                 .blit
                 .draw(&mut render_pass, &self.render_context.gpu_resources);
         }
-        self.gui.render(
-            self.window.clone(),
-            &self.render_context,
-            &mut encoder,
-            &texture_view,
-            delta_time,
-        );
+        if self.render_gui {
+            self.gui.render(
+                self.window.clone(),
+                &self.render_context,
+                &mut encoder,
+                &texture_view,
+                delta_time,
+            );
+        }
         self.render_context.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
         self.render_context.queue.present(surface_texture);

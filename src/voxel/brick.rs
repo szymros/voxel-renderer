@@ -3,10 +3,10 @@ use glam::IVec3;
 use crate::renderer::resources::PoolAllocBuffer;
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default)]
-pub struct Voxel {
-    pub palette_index: u32,
-}
+#[derive(
+    Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default, PartialEq, Eq, PartialOrd, Ord,
+)]
+pub struct Voxel(u32);
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable, Default)]
@@ -25,6 +25,7 @@ impl Brick {
         };
     }
 }
+
 pub fn build_bricks(
     pos: IVec3,
     bricks: &mut Vec<Brick>,
@@ -40,9 +41,7 @@ pub fn build_bricks(
             let child_idx = child_pos.x + child_pos.y * 64 + (child_pos.z * 64 * 64);
             let voxel = unpacked[child_idx as usize];
             if voxel != 0xFFFFFFFF {
-                let voxel = Voxel {
-                    palette_index: voxel,
-                };
+                let voxel = Voxel(voxel);
                 occupancy_mask |= 1u64 << i;
                 child_voxels.push(voxel);
             };
@@ -88,9 +87,7 @@ pub fn build_bricks_pool_alloc(
             let child_idx = child_pos.x + child_pos.y * 64 + (child_pos.z * 64 * 64);
             let voxel = unpacked[child_idx as usize];
             if voxel != 0xFFFFFFFF {
-                let voxel = Voxel {
-                    palette_index: voxel,
-                };
+                let voxel = Voxel(voxel);
                 occupancy_mask |= 1u64 << i;
                 child_voxels.push(voxel);
             };

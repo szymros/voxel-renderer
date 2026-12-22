@@ -1,5 +1,6 @@
-use std::sync::Arc;
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
+use egui_plot::{Line, Plot};
 use egui_wgpu::RendererOptions;
 use winit::window::{Theme, Window};
 
@@ -9,9 +10,31 @@ use egui::ClippedPrimitive;
 use egui_wgpu::ScreenDescriptor;
 use wgpu::{CommandEncoder, TextureView};
 
+pub struct GuiState {
+pub    current_frame_time: f32,
+pub    frame_times: VecDeque<f64>,
+pub    times_cap: u32,
+pub    last_tick: Instant,
+pub    num_bricks: u64,
+pub    num_voxels: u64,
+}
+
+impl GuiState {
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_tick);
+        self.last_tick = now;
+        self.frame_times.push_back(dt.as_secs_f64() * 1000.0);
+        if self.frame_times.len() > self.times_cap as usize {
+            self.frame_times.pop_front();
+        }
+    }
+}
+
 pub struct Gui {
     pub egui_state: egui_winit::State,
     pub egui_renderer: egui_wgpu::Renderer,
+    pub gui_state: GuiState,
 }
 
 impl Gui {
@@ -31,9 +54,18 @@ impl Gui {
             render_context.surface_format,
             RendererOptions::default(),
         );
+        let gui_state = GuiState {
+            current_frame_time: 0.0,
+            frame_times: VecDeque::new(),
+            times_cap: 256,
+            last_tick: Instant::now(),
+            num_bricks: 1,
+            num_voxels: 1,
+        };
         return Gui {
             egui_state,
             egui_renderer,
+            gui_state,
         };
     }
 
@@ -45,30 +77,46 @@ impl Gui {
         window_surface_view: &TextureView,
         dt: f32,
     ) -> (Vec<ClippedPrimitive>, ScreenDescriptor) {
+        self.gui_state.tick();
         let raw_input = self.egui_state.take_egui_input(&window);
         let win_size = window.inner_size();
-        let mut slider = 0.0;
         self.egui_state.egui_ctx().begin_pass(raw_input);
         egui::Window::new("FPS").show(self.egui_state.egui_ctx(), |ui| {
-            ui.label(format!("FPS {:1}", (1.0 / dt).round()));
-            ui.add(egui::Slider::new(&mut slider, 0.0..=1.0));
+            ui.label(format!("FPS {:3}", (1.0 / dt).round()));
+            let points = self
+                .gui_state
+                .frame_times
+                .iter()
+                .enumerate()
+                .map(|(x, y)| [x as f64, *y])
+                .collect::<Vec<_>>();
+            Plot::new("stats")
+                .y_axis_label("ms")
+                .height(200.0)
+                .show(ui, |plot_ui| {
+                    plot_ui.line(Line::new("asdf", points));
+                });
+            ui.label(format!("brick buff size {}", self.gui_state.num_bricks));
+            ui.label(format!("voxel buff size {}", self.gui_state.num_voxels));
         });
-        let full_output = self.egui_state.egui_ctx().end_pass();
+        let mut full_output = self.egui_state.egui_ctx().end_pass();
         let paint_jobs = self
             .egui_state
             .egui_ctx()
             .tessellate(full_output.shapes, full_output.pixels_per_point);
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [win_size.width, win_size.height],
-            pixels_per_point: window.scale_factor() as f32,
+            pixels_per_point: full_output.pixels_per_point,
         };
-        for (id, delta) in &full_output.textures_delta.set {
-            self.egui_renderer.update_texture(
-                &render_context.device,
-                &render_context.queue,
-                *id,
-                delta,
-            );
+        for (id, deltas) in full_output.textures_delta.set.iter() {
+            for delta in deltas.iter() {
+                self.egui_renderer.update_texture(
+                    &render_context.device,
+                    &render_context.queue,
+                    *id,
+                    delta,
+                );
+            }
         }
         self.egui_renderer.update_buffers(
             &render_context.device,
@@ -99,6 +147,10 @@ impl Gui {
             &paint_jobs,
             &screen_descriptor,
         );
+        for id in &full_output.textures_delta.free {
+            self.egui_renderer.free_texture(id);
+        }
+        full_output.textures_delta.clear();
         return (paint_jobs, screen_descriptor);
     }
 }
