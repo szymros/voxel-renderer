@@ -58,11 +58,7 @@ impl ComputePipeline {
         };
     }
 
-    pub fn compute(
-        &mut self,
-        compute_pass: &mut wgpu::ComputePass,
-        gpu_resources: &GpuResources,
-    ) {
+    pub fn compute(&mut self, compute_pass: &mut wgpu::ComputePass, gpu_resources: &GpuResources) {
         for (idx, bind_group_name) in self.bind_groups.iter().enumerate() {
             let bind_group = gpu_resources
                 .bind_groups
@@ -71,7 +67,11 @@ impl ComputePipeline {
             compute_pass.set_bind_group(idx as u32, &bind_group.bind_group, &[]);
         }
         compute_pass.set_pipeline(&self.pipeline);
-        compute_pass.dispatch_workgroups(self.work_groups.0, self.work_groups.1, self.work_groups.2);
+        compute_pass.dispatch_workgroups(
+            self.work_groups.0,
+            self.work_groups.1,
+            self.work_groups.2,
+        );
     }
 
     pub fn compute_indirect(
@@ -79,6 +79,7 @@ impl ComputePipeline {
         compute_pass: &mut wgpu::ComputePass,
         gpu_resources: &GpuResources,
         indirect_handle: BufferHandle,
+        indirect_offset: u64,
     ) {
         for (idx, bind_group_name) in self.bind_groups.iter().enumerate() {
             let bind_group = gpu_resources
@@ -89,7 +90,7 @@ impl ComputePipeline {
         }
         let indirect_buffer = gpu_resources.buffers.get(&indirect_handle).expect("");
         compute_pass.set_pipeline(&self.pipeline);
-        compute_pass.dispatch_workgroups_indirect(indirect_buffer, 0);
+        compute_pass.dispatch_workgroups_indirect(indirect_buffer, indirect_offset);
     }
 }
 

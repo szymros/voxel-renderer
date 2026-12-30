@@ -30,19 +30,22 @@ pub struct State {
     render_context: RenderContext,
     camera: Camera,
     last_updated: Instant,
-    gui: Gui,
+    pub gui: Gui,
     time_accum: Duration,
     camera_controller: CameraController,
     pub render_resources: RenderResources,
     scene: Scene,
     render_gui: bool,
+    frame: u32,
 }
 
 impl State {
     pub async fn new(window: Arc<Window>) -> State {
-        let model_path = std::env::args()
-            .nth(1)
-            .unwrap_or("cornell_box.vox".to_string());
+        let model_path = std::env::args().nth(1).unwrap_or(format!(
+            "{}/{}",
+            env!("CARGO_MANIFEST_DIR"),
+            "cornell_box.vox".to_string()
+        ));
         let input_state = InputState::new();
         let mut render_context = RenderContext::new(window.clone()).await;
         let gui = Gui::new(window.clone(), &render_context);
@@ -119,22 +122,25 @@ impl State {
             camera_controller,
             render_resources,
             scene,
-            render_gui: false,
+            render_gui: true,
+            frame: 0,
         };
         return state;
     }
 
     pub fn fixed_step_update(&mut self) {
-        self.camera_controller.update_camera(
-            &mut self.camera,
-            &self.input_state,
-            FRAME_TIME.as_secs_f32(),
-        );
-        self.camera.update_buffer(
-            self.camera.uniform,
-            &self.render_context.queue,
-            &self.render_context.gpu_resources,
-        );
+        if !self.render_gui {
+            self.camera_controller.update_camera(
+                &mut self.camera,
+                &self.input_state,
+                FRAME_TIME.as_secs_f32(),
+            );
+            self.camera.update_buffer(
+                self.camera.uniform,
+                &self.render_context.queue,
+                &self.render_context.gpu_resources,
+            );
+        }
         if self.input_state.mouse_buttons.contains(&MouseButton::Right) {
             self.scene
                 .raycast_edit(&self.camera, true, &self.render_context.gpu_resources);
@@ -157,6 +163,12 @@ impl State {
             .contains(&winit::keyboard::KeyCode::Tab)
         {
             self.render_gui = !self.render_gui;
+            self.window.set_cursor_visible(self.render_gui);
+            let grab_mode = match self.render_gui {
+                true => winit::window::CursorGrabMode::None,
+                false => winit::window::CursorGrabMode::Confined,
+            };
+            self.window.set_cursor_grab(grab_mode).unwrap();
         }
         self.scene.update(&self.render_context.gpu_resources);
     }
@@ -172,9 +184,18 @@ impl State {
 
     pub fn update(&mut self) {
         let mut delta = self.last_updated.elapsed();
-        self.render_resources
-            .globals
-            .update(&self.render_context.gpu_resources, delta.as_secs_f32());
+        self.frame = self.frame.overflowing_add(1).0;
+        self.render_resources.globals.update(
+            &self.render_context.gpu_resources,
+            delta.as_secs_f32(),
+            self.frame,
+            Vec3::new(
+                self.gui.gui_state.light_angle_x,
+                self.gui.gui_state.light_angle_y,
+                self.gui.gui_state.light_angle_z,
+            )
+            .normalize(),
+        );
         self.gui.gui_state.num_bricks = self.scene.brick_buffer.data.len() as u64;
         self.gui.gui_state.num_voxels = self.scene.voxel_buffer.data.len() as u64;
         self.last_updated = Instant::now();
@@ -223,6 +244,9 @@ impl State {
             &mut encoder,
             &mut self.render_context.gpu_resources,
         );
+        self.render_resources
+            .patch_buffers
+            .clear(&mut encoder, &self.render_context.gpu_resources);
         {
             let mut compute_pass = &mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: None,
@@ -247,6 +271,20 @@ impl State {
                     &mut compute_pass,
                     &self.render_context.gpu_resources,
                     self.render_resources.indirect_args.clone(),
+                    0,
+                );
+            self.render_resources
+                .pipelines
+                .patch_cleanup_pipeline
+                .compute(&mut compute_pass, &self.render_context.gpu_resources);
+            self.render_resources
+                .pipelines
+                .patch_gi_pipeline
+                .compute_indirect(
+                    &mut compute_pass,
+                    &self.render_context.gpu_resources,
+                    self.render_resources.indirect_args.clone(),
+                    12,
                 );
         }
         {

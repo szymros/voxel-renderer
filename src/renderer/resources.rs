@@ -1,6 +1,9 @@
 use std::any::type_name;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZero;
 use std::sync::Arc;
+
+use wgpu::{BindingResource, BufferBinding};
 
 use crate::renderer::store::{Handle, Slab};
 
@@ -27,6 +30,7 @@ pub enum Binding {
         binding: u32,
         handle: BufferHandle,
         buffer_type: wgpu::BufferBindingType,
+        offset: u64,
     },
     Texture {
         binding: u32,
@@ -260,15 +264,23 @@ impl GpuResources {
             .map(|(entry)| -> wgpu::BindGroupEntry<'_> {
                 match entry {
                     Binding::Buffer {
-                        binding, handle, ..
+                        binding,
+                        handle,
+                        offset,
+                        ..
                     } => {
                         let buffer = self
                             .buffers
                             .get(handle)
                             .expect(&format!("dangling buffer handle for {}", name));
+                        let buffer_binding = BufferBinding {
+                            buffer,
+                            offset: *offset,
+                            size: NonZero::new(buffer.size() - offset),
+                        };
                         wgpu::BindGroupEntry {
                             binding: *binding,
-                            resource: buffer.as_entire_binding(),
+                            resource: wgpu::BindingResource::Buffer(buffer_binding),
                         }
                     }
                     Binding::Texture {

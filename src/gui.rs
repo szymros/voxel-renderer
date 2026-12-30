@@ -11,12 +11,14 @@ use egui_wgpu::ScreenDescriptor;
 use wgpu::{CommandEncoder, TextureView};
 
 pub struct GuiState {
-pub    current_frame_time: f32,
-pub    frame_times: VecDeque<f64>,
-pub    times_cap: u32,
-pub    last_tick: Instant,
-pub    num_bricks: u64,
-pub    num_voxels: u64,
+    pub frame_times: VecDeque<f64>,
+    pub times_cap: u32,
+    pub last_tick: Instant,
+    pub num_bricks: u64,
+    pub num_voxels: u64,
+    pub light_angle_x: f32,
+    pub light_angle_y: f32,
+    pub light_angle_z: f32,
 }
 
 impl GuiState {
@@ -55,12 +57,14 @@ impl Gui {
             RendererOptions::default(),
         );
         let gui_state = GuiState {
-            current_frame_time: 0.0,
             frame_times: VecDeque::new(),
             times_cap: 256,
             last_tick: Instant::now(),
             num_bricks: 1,
             num_voxels: 1,
+            light_angle_x: -0.2,
+            light_angle_y: -0.9,
+            light_angle_z: -0.2,
         };
         return Gui {
             egui_state,
@@ -81,7 +85,8 @@ impl Gui {
         let raw_input = self.egui_state.take_egui_input(&window);
         let win_size = window.inner_size();
         self.egui_state.egui_ctx().begin_pass(raw_input);
-        egui::Window::new("FPS").show(self.egui_state.egui_ctx(), |ui| {
+        egui::Window::new("Debug").show(self.egui_state.egui_ctx(), |ui| {
+            ui.label("TAB to close");
             ui.label(format!("FPS {:3}", (1.0 / dt).round()));
             let points = self
                 .gui_state
@@ -98,8 +103,22 @@ impl Gui {
                 });
             ui.label(format!("brick buff size {}", self.gui_state.num_bricks));
             ui.label(format!("voxel buff size {}", self.gui_state.num_voxels));
+            ui.add(
+                egui::Slider::new(&mut self.gui_state.light_angle_x, -1.0..=1.0)
+                    .text("sun angle x"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.gui_state.light_angle_y, -1.0..=1.0)
+                    .text("sun angle y"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.gui_state.light_angle_z, -1.0..=1.0)
+                    .text("sun angle z"),
+            );
         });
         let mut full_output = self.egui_state.egui_ctx().end_pass();
+        self.egui_state
+            .handle_platform_output(&window, full_output.platform_output);
         let paint_jobs = self
             .egui_state
             .egui_ctx()

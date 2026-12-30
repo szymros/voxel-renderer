@@ -36,7 +36,7 @@ impl RenderContext {
         let (device, queue) = adapter
             .request_device(&wgpu::wgt::DeviceDescriptor {
                 required_limits: wgpu::Limits {
-                    max_storage_buffers_per_shader_stage: 16,
+                    max_storage_buffers_per_shader_stage: 24,
                     max_buffer_size: 1024 * 1024 * 512,
                     max_storage_buffer_binding_size: 1024 * 1024 * 512,
                     ..Default::default()

@@ -8,8 +8,8 @@ use crate::{
             TextureResource, UNIFORM_BUFFER_USAGES,
         },
         shaders::{
-            BLIT_SHADER, INDIRECT_ARGS_BUILDER, compose_depth_prepass, compose_geometry_pass,
-            compose_shade_voxel_pass,
+            INDIRECT_ARGS_BUILDER, PATCH_CLEANUP, compose_blit, compose_depth_prepass,
+            compose_geometry_pass, compose_gi_shader, compose_shade_voxel_pass,
         },
     },
     scene::{RENDER_DISTANCE, Scene},
@@ -22,6 +22,8 @@ pub struct Pipelines {
     pub indirect_args_preparation: ComputePipeline,
     pub shade_voxel: ComputePipeline,
     pub blit: RenderPipeline,
+    pub patch_gi_pipeline: ComputePipeline,
+    pub patch_cleanup_pipeline: ComputePipeline,
 }
 
 impl Pipelines {
@@ -43,7 +45,7 @@ impl Pipelines {
             device,
             compose_geometry_pass(),
             "compute",
-            &["globals", "geometry", "gbuffer"],
+            &["globals", "geometry", "gbuffer", "gi"],
             &gpu_resources,
             (screen_size.0 / 8, screen_size.1 / 8, 1),
         );
@@ -61,11 +63,27 @@ impl Pipelines {
             "shade_voxel",
             &["globals", "geometry", "gbuffer"],
             &gpu_resources,
-            (screen_size.0 / 8, screen_size.1 / 8, 1),
+            (1, 1, 1),
+        );
+        let patch_gi_pipeline = ComputePipeline::new(
+            device,
+            compose_gi_shader(),
+            "patch_gi_pipeline",
+            &["gi", "geometry", "gbuffer", "globals"],
+            &gpu_resources,
+            (1, 1, 1),
+        );
+        let patch_cleanup_pipeline = ComputePipeline::new(
+            device,
+            PATCH_CLEANUP,
+            "patch_cleanup",
+            &["gi", "gbuffer"],
+            &gpu_resources,
+            ((screen_size.0 * screen_size.1 * 2) / 64 + 1, 1, 1),
         );
         let blit = RenderPipeline::new(
             &device,
-            BLIT_SHADER,
+            compose_blit(),
             "blit",
             &["blit_bg", "globals"],
             &gpu_resources,
@@ -77,7 +95,74 @@ impl Pipelines {
             indirect_args_preparation,
             shade_voxel,
             blit,
+            patch_gi_pipeline,
+            patch_cleanup_pipeline,
         };
+    }
+}
+
+pub struct PatchBuffers {
+    pub patch_queue: BufferHandle,
+    pub hash_idx_tex: TextureResource,
+    pub hash_keys: BufferHandle,
+    pub radiance: BufferHandle,
+    pub ttl: BufferHandle,
+    pub msme: BufferHandle,
+    pub guide: BufferHandle,
+}
+
+impl PatchBuffers {
+    pub fn new(gpu_resources: &mut GpuResources, screen_size: (u32, u32)) -> PatchBuffers {
+        let patch_queue = gpu_resources.create_buffer(
+            (screen_size.0 * screen_size.1 * 48) as u64,
+            "patches_queue",
+            STORAGE_BUFFER_USAGES,
+        );
+        let hashmap_size = screen_size.0 * screen_size.1 * 2;
+        let hash_keys = gpu_resources.create_buffer(
+            hashmap_size as u64 * std::mem::size_of::<u32>() as u64,
+            "path_hashmap_keys",
+            STORAGE_BUFFER_USAGES,
+        );
+        let radiance = gpu_resources.create_buffer(
+            hashmap_size as u64 * std::mem::size_of::<[u8; 64]>() as u64 * 2 + 256,
+            "patch_radiance",
+            STORAGE_BUFFER_USAGES,
+        );
+        let ttl = gpu_resources.create_buffer(
+            hashmap_size as u64 * std::mem::size_of::<u32>() as u64,
+            "patch_ttl",
+            STORAGE_BUFFER_USAGES,
+        );
+        let msme = gpu_resources.create_buffer(
+            hashmap_size as u64 * std::mem::size_of::<[u8; 64]>() as u64,
+            "MSME",
+            STORAGE_BUFFER_USAGES,
+        );
+        let guide = gpu_resources.create_buffer(
+            (hashmap_size as u64 / 2) * std::mem::size_of::<[u32; 64]>() as u64,
+            "guide",
+            STORAGE_BUFFER_USAGES,
+        );
+        let hash_idx_tex = gpu_resources.create_texture(screen_size, wgpu::TextureFormat::R32Uint);
+        return PatchBuffers {
+            hash_idx_tex,
+            patch_queue,
+            hash_keys,
+            radiance,
+            ttl,
+            msme,
+            guide,
+        };
+    }
+    pub fn clear(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        // queue: &wgpu::Queue,
+        gpu_resources: &GpuResources,
+    ) {
+        let buffer = gpu_resources.get_buffer(&self.patch_queue);
+        encoder.clear_buffer(buffer, 0, None);
     }
 }
 pub struct RenderResources {
@@ -85,6 +170,7 @@ pub struct RenderResources {
     pub gbuffer: Gbuffer,
     pub indirect_args: BufferHandle,
     pub globals: Globals,
+    pub patch_buffers: PatchBuffers,
 }
 
 impl RenderResources {
@@ -95,7 +181,7 @@ impl RenderResources {
         surface_format: wgpu::TextureFormat,
         camera_handle: BufferHandle,
         palette_handle: BufferHandle,
-        material_handel: BufferHandle,
+        material_handle: BufferHandle,
         scene: &Scene,
     ) -> RenderResources {
         let globals = Globals::new(
@@ -111,11 +197,13 @@ impl RenderResources {
                     binding: 0,
                     handle: camera_handle,
                     buffer_type: wgpu::BufferBindingType::Uniform,
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 1,
                     handle: globals.buffer_handle.clone(),
                     buffer_type: wgpu::BufferBindingType::Uniform,
+                    offset: 0,
                 },
             ],
         );
@@ -134,21 +222,25 @@ impl RenderResources {
                     binding: 1,
                     handle: gbuffer.hashmap_keys.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 2,
                     handle: gbuffer.hashmap_values.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 3,
                     handle: gbuffer.queue.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 4,
                     handle: gbuffer.gbuffer_params_buffer.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
                 Binding::Texture {
                     binding: 5,
@@ -156,6 +248,114 @@ impl RenderResources {
                     format: wgpu::TextureFormat::R32Float,
                     bind_type: TextureBindingType::Storage,
                     sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                },
+            ],
+        );
+        gpu_resources.create_bind_group(
+            "geometry",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: scene.map_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: scene.brick_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 2,
+                    handle: scene.voxel_buffer.handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: palette_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: material_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: scene.lights.lights_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 6,
+                    handle: scene.lights.light_bin_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 7,
+                    handle: scene.lights.light_indices_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+            ],
+        );
+        let patch_buffers = PatchBuffers::new(gpu_resources, screen_size);
+        gpu_resources.create_bind_group(
+            "gi",
+            vec![
+                Binding::Buffer {
+                    binding: 0,
+                    handle: patch_buffers.patch_queue.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 256,
+                },
+                Binding::Buffer {
+                    binding: 1,
+                    handle: patch_buffers.patch_queue.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
+                },
+                Binding::Texture {
+                    binding: 2,
+                    handle: patch_buffers.hash_idx_tex.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::R32Uint,
+                    bind_type: TextureBindingType::Storage,
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                },
+                Binding::Buffer {
+                    binding: 3,
+                    handle: patch_buffers.hash_keys.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: patch_buffers.radiance.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: patch_buffers.ttl.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 6,
+                    handle: patch_buffers.msme.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 7,
+                    handle: patch_buffers.guide.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
             ],
         );
@@ -173,16 +373,49 @@ impl RenderResources {
                     binding: 1,
                     handle: gbuffer.hashmap_values.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Texture {
+                    binding: 2,
+                    handle: patch_buffers.hash_idx_tex.texture_view_handle.clone(),
+                    format: wgpu::TextureFormat::R32Uint,
+                    bind_type: TextureBindingType::Texture,
+                    sample_type: wgpu::TextureSampleType::Uint,
                 },
                 Binding::Buffer {
-                    binding: 2,
+                    binding: 3,
+                    handle: patch_buffers.radiance.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 4,
+                    handle: palette_handle.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 5,
+                    handle: patch_buffers.hash_keys.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 6,
                     handle: gbuffer.queue.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
+                },
+                Binding::Buffer {
+                    binding: 7,
+                    handle: gbuffer.gbuffer_params_buffer.clone(),
+                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
                 },
             ],
         );
         let indirect_args = gpu_resources.create_buffer(
-            12,
+            24,
             "indirect",
             STORAGE_BUFFER_USAGES | wgpu::BufferUsages::INDIRECT,
         );
@@ -193,56 +426,19 @@ impl RenderResources {
                     binding: 0,
                     handle: indirect_args.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: false },
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 1,
                     handle: gbuffer.gbuffer_params_buffer.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-            ],
-        );
-        gpu_resources.create_bind_group(
-            "geometry",
-            vec![
-                Binding::Buffer {
-                    binding: 0,
-                    handle: scene.map_buffer.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 1,
-                    handle: scene.brick_buffer.handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
                 },
                 Binding::Buffer {
                     binding: 2,
-                    handle: scene.voxel_buffer.handle.clone(),
+                    handle: patch_buffers.patch_queue.clone(),
                     buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 3,
-                    handle: palette_handle.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 4,
-                    handle: material_handel.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 5,
-                    handle: scene.lights.lights_buffer.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 6,
-                    handle: scene.lights.light_bin_buffer.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
-                },
-                Binding::Buffer {
-                    binding: 7,
-                    handle: scene.lights.light_indices_buffer.clone(),
-                    buffer_type: wgpu::BufferBindingType::Storage { read_only: true },
+                    offset: 0,
                 },
             ],
         );
@@ -252,6 +448,7 @@ impl RenderResources {
             gbuffer,
             indirect_args,
             globals,
+            patch_buffers,
         };
     }
 }
@@ -264,7 +461,7 @@ pub struct GlobalsUniform {
     pub aspect_ratio: f32,
     pub chunk_render_distance: i32,
     pub dt: f32,
-    pub padding: u32,
+    pub frame: u32,
 }
 
 impl GlobalsUniform {
@@ -274,14 +471,15 @@ impl GlobalsUniform {
             aspect_ratio: screen_width as f32 / screen_height as f32,
             chunk_render_distance: RENDER_DISTANCE as i32,
             world_buffer_origin,
-            padding: 0,
+            frame: 0,
             light_dir: light_dir.extend(0.0).to_array(),
             dt: 0.0,
         };
     }
 
-    pub fn update(&mut self, dt: f32) {
+    pub fn update(&mut self, dt: f32, frame: u32) {
         self.dt = dt;
+        self.frame = frame;
     }
 }
 pub struct Globals {
@@ -308,8 +506,8 @@ impl Globals {
             buffer_handle,
         };
     }
-    pub fn update(&mut self, gpu_resources: &GpuResources, dt: f32) {
-        self.uniform.update(dt);
+    pub fn update(&mut self, gpu_resources: &GpuResources, dt: f32, frame: u32) {
+        self.uniform.update(dt, frame);
         gpu_resources.write_buffer(
             &self.buffer_handle,
             bytemuck::cast_slice(&[self.uniform]),
