@@ -33,3 +33,21 @@ fn hash_pos_norm_xxhash32(pos: vec3<i32>, normal: vec3<f32>) -> u32 {
     let hash_key = xxhash32(pos_u.x + xxhash32(pos_u.y + xxhash32(pos_u.z + xxhash32(norm_u.x + xxhash32(norm_u.y + xxhash32(norm_u.z))))));
     return hash_key;
 }
+
+fn hash_pos_norm_scale_pcg(pos: vec3<i32>, normal: vec3<f32>, scale: u32) -> u32 {
+    let n = normal + vec3<f32>(0.0);
+    let p = pos + vec3<i32>(0);
+    let pos_u = bitcast<vec3<u32>>(p);
+    let norm_u = bitcast<vec3<u32>>(n);
+    let hash_key = pcg(pos_u.x + pcg(pos_u.y + pcg(pos_u.z + pcg(norm_u.x + pcg(norm_u.y + pcg(norm_u.z + pcg(scale)))))));
+    return hash_key;
+}
+
+fn hash_pos_norm_scale_xxhash32(pos: vec3<i32>, normal: vec3<f32>, scale: u32) -> u32 {
+    let n = normal + vec3<f32>(0.0);
+    let p = pos + vec3<i32>(0);
+    let pos_u = bitcast<vec3<u32>>(p);
+    let norm_u = bitcast<vec3<u32>>(n);
+    let hash_key = xxhash32(pos_u.x + xxhash32(pos_u.y + xxhash32(pos_u.z + xxhash32(norm_u.x + xxhash32(norm_u.y + xxhash32(norm_u.z + xxhash32(scale)))))));
+    return hash_key;
+}

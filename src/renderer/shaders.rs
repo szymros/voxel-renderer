@@ -1,25 +1,32 @@
 use std::borrow::Cow;
 
-pub const BLIT_SHADER: wgpu::ShaderModuleDescriptor = wgpu::include_wgsl!("./shaders/blit.wgsl");
 pub const INDIRECT_ARGS_BUILDER: wgpu::ShaderModuleDescriptor =
     wgpu::include_wgsl!("./shaders/indirect.wgsl");
 
+pub const PATCH_CLEANUP: wgpu::ShaderModuleDescriptor =
+    wgpu::include_wgsl!("./shaders/cleanup_patches.wgsl");
 
-pub fn compose_depth_prepass() -> wgpu::ShaderModuleDescriptor<'static> {
-    let lookup_masks = include_str!("./shaders/lookup_masks.wgsl");
-    let raymarch = include_str!("./shaders/raymarch.wgsl");
-    let compute_shader = include_str!("./shaders/depth_prepass.wgsl");
-    let concated = format!(
-        "{}{}{}",
-        lookup_masks, raymarch, compute_shader
-    );
+pub fn compose_blit() -> wgpu::ShaderModuleDescriptor<'static> {
+    let blit = include_str!("./shaders/blit.wgsl");
+    let hashmap_common = include_str!("./shaders/hashmap_common.wgsl");
+    let concated = format!("{}{}", hashmap_common, blit);
     let shader_module = wgpu::ShaderModuleDescriptor {
-        label: Some("geometry_shader"),
+        label: Some("blit_shader"),
         source: wgpu::ShaderSource::Wgsl(Cow::Owned(concated)),
     };
     return shader_module;
 }
-
+pub fn compose_depth_prepass() -> wgpu::ShaderModuleDescriptor<'static> {
+    let lookup_masks = include_str!("./shaders/lookup_masks.wgsl");
+    let raymarch = include_str!("./shaders/raymarch.wgsl");
+    let compute_shader = include_str!("./shaders/depth_prepass.wgsl");
+    let concated = format!("{}{}{}", lookup_masks, raymarch, compute_shader);
+    let shader_module = wgpu::ShaderModuleDescriptor {
+        label: Some("depth_prepass_shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Owned(concated)),
+    };
+    return shader_module;
+}
 
 pub fn compose_geometry_pass() -> wgpu::ShaderModuleDescriptor<'static> {
     let lookup_masks = include_str!("./shaders/lookup_masks.wgsl");
@@ -37,14 +44,31 @@ pub fn compose_geometry_pass() -> wgpu::ShaderModuleDescriptor<'static> {
     return shader_module;
 }
 
+pub fn compose_gi_shader() -> wgpu::ShaderModuleDescriptor<'static> {
+    let hashmap_common = include_str!("./shaders/hashmap_common.wgsl");
+    let compute_shader = include_str!("./shaders/gi.wgsl");
+    let raymarch = include_str!("./shaders/raymarch.wgsl");
+    let direct_light = include_str!("./shaders/direct_light.wgsl");
+    let concated = format!(
+        "{}{}{}{}",
+        hashmap_common, raymarch, direct_light, compute_shader
+    );
+    let shader_module = wgpu::ShaderModuleDescriptor {
+        label: Some("gi_shader"),
+        source: wgpu::ShaderSource::Wgsl(Cow::Owned(concated)),
+    };
+    return shader_module;
+}
+
 pub fn compose_shade_voxel_pass() -> wgpu::ShaderModuleDescriptor<'static> {
     let lookup_masks = include_str!("./shaders/lookup_masks.wgsl");
     let raymarch = include_str!("./shaders/raymarch.wgsl");
     let hashmap_common = include_str!("./shaders/hashmap_common.wgsl");
+    let direct_light = include_str!("./shaders/direct_light.wgsl");
     let shade_voxel = include_str!("./shaders/shade_voxel.wgsl");
     let concated = format!(
-        "{}{}{}{}",
-        lookup_masks, raymarch, hashmap_common, shade_voxel
+        "{}{}{}{}{}",
+        lookup_masks, raymarch, hashmap_common, direct_light, shade_voxel
     );
     let shader_module = wgpu::ShaderModuleDescriptor {
         label: Some("shade_voxel_shader"),

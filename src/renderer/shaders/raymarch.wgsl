@@ -92,7 +92,7 @@ fn trace_bricks(initial_origin: vec3<f32>, dir: vec3<f32>, root: Brick, inv_dir:
         var child_idx = u32(child_pos.x + child_pos.y * 4 + child_pos.z * 16);
 
         var occupancy = check_occupancy(brick, child_idx);
-        while brick.is_leaf != 1 && occupancy.occupied {
+        while (brick.is_leaf & 1) != 1 && occupancy.occupied {
             stack[scale - 1] = brick;
             brick = bricks[occupancy.offset + brick.child_offset];
             scale -= 2;
@@ -100,10 +100,18 @@ fn trace_bricks(initial_origin: vec3<f32>, dir: vec3<f32>, root: Brick, inv_dir:
             child_idx = u32(child_pos.x + child_pos.y * 4 + child_pos.z * 16);
             occupancy = check_occupancy(brick, child_idx);
         }
-        if brick.is_leaf == 1 && occupancy.occupied {
+        //        if (brick.is_leaf & 1) == 1 && ((brick.occupancy_mask[0] > 0) | (brick.occupancy_mask[1] > 0)) {
+        //            hit_record.hit = true;
+        //            hit_record.normal = -vec3<f32>(mask);
+        //            hit_record.normal = select(vec3<f32>(0.0), -vec3<f32>(step_dir), mask);
+        //            hit_record.palette_index = brick.is_leaf >> 16;
+        //            hit_record.pos = pos;
+        //            hit_record.t = max(0.0, t);
+        //            break;
+        //        }
+        if (brick.is_leaf & 1) == 1 && occupancy.occupied {
             let voxel = voxels[brick.child_offset + occupancy.offset];
             hit_record.hit = true;
-            hit_record.normal = -vec3<f32>(mask);
             hit_record.normal = select(vec3<f32>(0.0), -vec3<f32>(step_dir), mask);
             hit_record.palette_index = voxel;
             hit_record.pos = pos;

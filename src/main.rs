@@ -36,10 +36,6 @@ impl ApplicationHandler for App {
                 )
                 .unwrap(),
         );
-        window.set_cursor_visible(false);
-        window
-            .set_cursor_grab(winit::window::CursorGrabMode::Confined)
-            .unwrap();
         let state = pollster::block_on(State::new(window.clone()));
         self.state = Some(state);
     }
@@ -51,6 +47,7 @@ impl ApplicationHandler for App {
         event: winit::event::WindowEvent,
     ) {
         let state = self.state.as_mut().unwrap();
+        let _ = state.gui.egui_state.on_window_event(&state.window, &event);
         match event {
             WindowEvent::CloseRequested => {
                 event_loop.exit();

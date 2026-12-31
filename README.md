@@ -3,14 +3,25 @@ WIP voxel renderer
 Tech:
 - plain wgpu
 - ray marching 64 trees
-- per face direct lighting and occupancy based AO achieved with help of spatial hashing
-- direct lighting with light binning
-- .vox model loading
-
-![Alt Text](./sponza.png)
+- per face direct lighting with light binning
+- diffuse global illumination - caching irradiance in grouped voxel faces (temporal accumulation is a crutch so its laggy)
 
 
-https://github.com/user-attachments/assets/4af85da8-d157-4dba-af6b-d98da26e28a9
+![Alt Text](./cornell_box.png)
 
+# Perf
+![Alt Text](./perf.png)
+Pipelines in the image above
+- GI
+- blit
+- main trace 
+- depth prepass
+- direct light
+- hashmap cleanup
+
+# Showcase
+https://github.com/user-attachments/assets/e6457a4b-bac2-4cf9-b5bd-a87ec4b6ef57
+
+https://github.com/user-attachments/assets/a8ce0c68-cb85-4bb9-a7ca-bec8115c57d6
 
 
