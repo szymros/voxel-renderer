@@ -19,4 +19,9 @@ Pipelines in the image above
 - direct light
 - hashmap cleanup
 
-# Some videos
+# Showcase
+https://github.com/user-attachments/assets/e6457a4b-bac2-4cf9-b5bd-a87ec4b6ef57
+
+https://github.com/user-attachments/assets/a8ce0c68-cb85-4bb9-a7ca-bec8115c57d6
+
+
