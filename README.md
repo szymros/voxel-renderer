@@ -10,6 +10,7 @@ Tech:
 ![Alt Text](./cornell_box.png)
 
 # Perf
+Measured on sponza. Take with a grain of salt because its highly geometry dependent
 ![Alt Text](./perf.png)
 Pipelines in the image above
 - GI
